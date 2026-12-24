@@ -7,9 +7,11 @@ import { localSupabase, REPO_ROOT } from "./e2e/local-supabase";
 // the root .env in both Vite and the backend, so the cloud values in .env are
 // never used here.
 const local = localSupabase();
-const FRONTEND_PORT = 5174;
-const BACKEND_PORT = 8010;
-const FAKE_LLM_PORT = 8099;
+// Test ports differ from the dev ports (8010 / 5173), so the tests can run
+// while the dev servers are open. Override with E2E_*_PORT if one is busy.
+const FRONTEND_PORT = Number(process.env.E2E_FRONTEND_PORT ?? 5174);
+const BACKEND_PORT = Number(process.env.E2E_BACKEND_PORT ?? 8020);
+const FAKE_LLM_PORT = Number(process.env.E2E_FAKE_LLM_PORT ?? 8099);
 const frontendUrl = `http://127.0.0.1:${FRONTEND_PORT}`;
 const python = path.join(REPO_ROOT, "backend", ".venv", process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
 

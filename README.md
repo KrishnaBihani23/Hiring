@@ -129,9 +129,43 @@ npm run dev                              # http://localhost:5173
 Or the backend with Docker, from the repo root: `docker compose up --build`
 (publishes `http://localhost:8010`).
 
-To run the app against **local** Supabase while the root `.env` points at
-the cloud project, set the variables in the shell before starting (they take
-priority over `.env`); `npx supabase status` prints the local values.
+### Local development setup (local Supabase)
+
+Use this when you develop against the Supabase stack on your own machine,
+for example when `*.supabase.co` is not reachable from your network.
+
+1. Keep a copy of the cloud settings: `.env.cloud` (Git-ignored, like `.env`
+   and `.env.*.local`).
+2. In the root `.env`, set these from `npx supabase@3.8.0 status`:
+   - `SUPABASE_URL`, `VITE_SUPABASE_URL` = `API_URL` (`http://127.0.0.1:54321`)
+   - `SUPABASE_ANON_KEY`, `VITE_SUPABASE_ANON_KEY` = `ANON_KEY`
+   - `SUPABASE_SERVICE_ROLE_KEY` = `SERVICE_ROLE_KEY`
+   - `SUPABASE_JWT_ISSUER` = `http://127.0.0.1:54321/auth/v1`, which must
+     match the token's `iss` exactly (`127.0.0.1`, not `localhost`)
+   - `SUPABASE_JWKS_URL` = `http://127.0.0.1:54321/auth/v1/.well-known/jwks.json`
+   - `VITE_API_BASE_URL` = `http://localhost:8010`
+3. Create a user with the local Studio (http://127.0.0.1:54323 →
+   Authentication → Add user, "Auto Confirm User").
+4. Start everything:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File scripts\start-dev.ps1
+   ```
+
+   It checks Docker, starts local Supabase if needed, checks that ports 8010
+   and 5173 are free (if not, it shows which program uses them and stops; it
+   never kills anything), then opens the backend and the frontend in two new
+   terminals.
+
+The backend reads `.env` only at start-up, and `--reload` does not watch
+`.env`. **Restart the backend after changing `.env`.** Otherwise it keeps
+the old settings, and a local token gets `401 Invalid token`.
+
+**Switch back to the cloud project:** stop the backend and frontend, then
+`Copy-Item .env.cloud .env` (or copy back only the eight values above), and
+start again. Local data stays in the local Supabase Docker volumes;
+`npx supabase@3.8.0 stop` keeps it, while `db reset` and `stop --no-backup`
+delete it.
 
 Resume processing runs in a background thread inside the backend process
 (`RESUME_WORKER_ENABLED=true`). Jobs are stored in the database, so a
@@ -193,7 +227,7 @@ cd frontend
 npm run lint
 npx tsc -b
 npm run build
-npm run test:e2e        # Playwright: starts a fake LLM server, the backend on 8010 and Vite on 5174
+npm run test:e2e        # Playwright: own fake LLM (8099), backend (8020) and Vite (5174), so dev servers can stay open
 ```
 
 - No services needed: `test_health`, `test_auth_tokens` (real JWT code,

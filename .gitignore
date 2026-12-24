@@ -2,6 +2,8 @@
 .env
 .env.local
 .env.*.local
+.env.cloud
+.dev-login.local
 
 # Python
 backend/__pycache__/

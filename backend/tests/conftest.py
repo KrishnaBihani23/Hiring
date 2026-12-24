@@ -25,6 +25,7 @@ from app.main import app
 TEST_ISSUER = "https://test-project.supabase.co/auth/v1"
 TEST_AUDIENCE = "authenticated"
 TEST_KID = "test-key-1"
+TEST_EC_KID = "test-key-ec-1"
 
 
 @pytest.fixture(scope="session")
@@ -37,13 +38,29 @@ def rsa_keypair():
 
 
 @pytest.fixture(scope="session")
-def jwks_document(rsa_keypair):
-    _, public_key = rsa_keypair
-    public_jwk = jwk.construct(public_key, algorithm="RS256").to_dict()
-    public_jwk["kid"] = TEST_KID
-    public_jwk["use"] = "sig"
-    public_jwk["alg"] = "RS256"
-    return {"keys": [public_jwk]}
+def ec_keypair():
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    private_key = ec.generate_private_key(ec.SECP256R1())
+    public_key = private_key.public_key()
+    return private_key, public_key
+
+
+@pytest.fixture(scope="session")
+def jwks_document(rsa_keypair, ec_keypair):
+    _, rsa_public_key = rsa_keypair
+    rsa_jwk = jwk.construct(rsa_public_key, algorithm="RS256").to_dict()
+    rsa_jwk["kid"] = TEST_KID
+    rsa_jwk["use"] = "sig"
+    rsa_jwk["alg"] = "RS256"
+
+    _, ec_public_key = ec_keypair
+    ec_jwk = jwk.construct(ec_public_key, algorithm="ES256").to_dict()
+    ec_jwk["kid"] = TEST_EC_KID
+    ec_jwk["use"] = "sig"
+    ec_jwk["alg"] = "ES256"
+
+    return {"keys": [rsa_jwk, ec_jwk]}
 
 
 @pytest.fixture
@@ -75,16 +92,17 @@ def client(test_settings, jwks_document):
 
 
 def make_token(
-    rsa_keypair,
+    keypair,
     *,
     sub: str | None = "11111111-1111-1111-1111-111111111111",
     aud: str = TEST_AUDIENCE,
     iss: str = TEST_ISSUER,
     expires_in: int = 3600,
     kid: str = TEST_KID,
+    algorithm: str = "RS256",
     key=None,
 ) -> str:
-    private_key, _ = rsa_keypair
+    private_key, _ = keypair
     signing_key = key if key is not None else private_key
     now = int(time.time())
     claims = {
@@ -100,7 +118,7 @@ def make_token(
         format=serialization.PrivateFormat.PKCS8,
         encryption_algorithm=serialization.NoEncryption(),
     )
-    return jwt.encode(claims, pem, algorithm="RS256", headers={"kid": kid})
+    return jwt.encode(claims, pem, algorithm=algorithm, headers={"kid": kid})
 
 
 @pytest.fixture

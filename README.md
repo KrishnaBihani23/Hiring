@@ -66,9 +66,11 @@ Copy `.env.example` to `.env` at the repo root and fill in:
 
 **Never commit `.env`.** Only `.env.example` (with placeholders) is tracked.
 
-The backend also reads `backend/.env` if present; for local dev without
-Docker, copy the root `.env` there too, or export the same variables in
-your shell.
+The backend always loads the root `.env` (resolved from `backend/app/core/config.py`'s
+own file location, not the process's current working directory) - it works
+the same whether you run `uvicorn` from `backend/` or from the repo root.
+A real environment variable with the same name still takes priority over
+the `.env` file.
 
 ### 3. Backend
 
@@ -107,23 +109,37 @@ cd backend
 
 - `tests/test_health.py`, `tests/test_auth_tokens.py`: run anywhere, no
   external services needed. Cover missing/invalid/expired/wrong-audience/
-  wrong-issuer tokens against the real JWT verification code, using an
+  wrong-issuer tokens, the RS256/ES256 allowlist, and rejection of HS256
+  and "none" - all against the real JWT verification code, using an
   in-memory fake JWKS.
 - `tests/test_rls_cross_user.py`: needs a **real local Supabase** (RLS
   cannot be faked with SQLite or mocks). Requires Docker Desktop running,
-  then `supabase start` from the repo root with migrations applied. If
-  Supabase isn't reachable at `127.0.0.1:54321`, these tests are **skipped**
-  with a clear reason - not silently passed.
+  then `npx supabase start` from the repo root (migrations apply
+  automatically). If Supabase isn't reachable at `127.0.0.1:54321`, these
+  tests are **skipped** with a clear reason - not silently passed. Covers
+  cross-user read/write/delete on every user table, job ownership rules
+  (can't create a shared job, can't change a job's owner, can't see
+  another user's pasted job), can't link a job_matches/applications row
+  to another user's private job, storage read/upload/overwrite/delete
+  across user folders, write-denial on companies/company_contacts, and
+  that an anonymous (not logged in) caller can read no table and no file.
 
 ## Security notes
 
 - Every private endpoint verifies the Supabase JWT's signature (via JWKS),
   expiry, issuer and audience. The user id is taken only from the token's
-  `sub` claim, never from a request body or query param.
+  `sub` claim, never from a request body or query param. Only RS256 and
+  ES256 are accepted; HS256 and "none" are rejected outright, and the
+  algorithm is cross-checked against the JWK's own key type so a token
+  can't claim an algorithm its key wasn't meant for.
 - The backend's Supabase client uses the **service role key**, which
   bypasses Row Level Security. Every query in `app/*/router.py` filters by
   `user_id` (or the jobs "shared or own" rule) explicitly in code, in
   addition to RLS protecting direct database/API access.
+- `job_matches` and `applications` can only reference a job the inserting
+  user can actually see (shared, or their own) - enforced in migration
+  `0009_restrict_job_linkage.sql`, because a foreign key alone does not
+  apply the referenced table's RLS policy.
 - The resumes storage bucket is private; files are stored under
   `{user_id}/...` and storage policies restrict access to that prefix.
 - Structured JSON logs never include tokens, emails, names, or file

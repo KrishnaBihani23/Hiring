@@ -82,6 +82,19 @@ def get_jwks_client(settings: Settings = Depends(get_settings)) -> JWKSClient:
     return _jwks_client
 
 
+# Only asymmetric algorithms are accepted. HS256 is rejected even if a
+# token claims it, because HS256 verification with an RSA/EC public key
+# (published in the JWKS) is the classic "algorithm confusion" attack:
+# an attacker who knows the public key can forge an HS256-signed token
+# that would otherwise verify. "none" is rejected for the obvious reason.
+ALLOWED_ALGORITHMS = {"RS256", "ES256"}
+
+# What algorithm a JWK's key type is allowed to be used with - the
+# algorithm is derived from the key itself, never trusted from the
+# token header alone, so a token cannot claim ES256 against an RSA key.
+_KTY_TO_ALGORITHM = {"RSA": "RS256", "EC": "ES256"}
+
+
 def verify_access_token(token: str, settings: Settings, jwks_client: JWKSClient) -> dict:
     """Verifies signature, expiry, issuer and audience. Raises HTTPException(401)
     on any failure. Returns the decoded claims on success."""
@@ -90,18 +103,24 @@ def verify_access_token(token: str, settings: Settings, jwks_client: JWKSClient)
     except JWTError as exc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token") from exc
 
-    kid = unverified_header.get("kid")
-    algorithm = unverified_header.get("alg", "RS256")
+    header_algorithm = unverified_header.get("alg")
+    if header_algorithm not in ALLOWED_ALGORITHMS:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unsupported token algorithm")
 
+    kid = unverified_header.get("kid")
     signing_key = jwks_client.find_key(kid)
     if signing_key is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
+
+    key_algorithm = _KTY_TO_ALGORITHM.get(signing_key.get("kty"))
+    if key_algorithm is None or key_algorithm != header_algorithm:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unsupported token algorithm")
 
     try:
         claims = jwt.decode(
             token,
             signing_key,
-            algorithms=[algorithm],
+            algorithms=[key_algorithm],
             audience=settings.supabase_jwt_aud,
             issuer=settings.supabase_jwt_issuer,
             options={"require_sub": True, "require_exp": True},

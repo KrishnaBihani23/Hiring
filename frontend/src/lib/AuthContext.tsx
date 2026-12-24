@@ -1,10 +1,14 @@
 import type { Session } from "@supabase/supabase-js";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { GOOGLE_LOGIN_ENABLED, loginErrorMessage } from "./authMessages";
 import { supabase } from "./supabase";
+
+export type SignInResult = { ok: true } | { ok: false; message: string };
 
 interface AuthContextValue {
   session: Session | null;
   loading: boolean;
+  signInWithPassword: (email: string, password: string) => Promise<SignInResult>;
   signInWithGoogle: () => Promise<void>;
   signOut: () => Promise<void>;
 }
@@ -16,6 +20,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    // Restores a saved session after a page refresh.
     supabase.auth.getSession().then(({ data }) => {
       setSession(data.session);
       setLoading(false);
@@ -30,7 +35,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => subscription.unsubscribe();
   }, []);
 
+  async function signInWithPassword(email: string, password: string): Promise<SignInResult> {
+    try {
+      const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
+      if (error) {
+        return { ok: false, message: loginErrorMessage(error) };
+      }
+      return { ok: true };
+    } catch {
+      return { ok: false, message: loginErrorMessage(undefined) };
+    }
+  }
+
   async function signInWithGoogle() {
+    if (!GOOGLE_LOGIN_ENABLED) return;
     await supabase.auth.signInWithOAuth({
       provider: "google",
       options: { redirectTo: window.location.origin },
@@ -42,7 +60,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   return (
-    <AuthContext.Provider value={{ session, loading, signInWithGoogle, signOut }}>
+    <AuthContext.Provider value={{ session, loading, signInWithPassword, signInWithGoogle, signOut }}>
       {children}
     </AuthContext.Provider>
   );

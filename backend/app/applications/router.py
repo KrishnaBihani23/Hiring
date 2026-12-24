@@ -1,6 +1,8 @@
+from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from app.applications.schemas import Application, ApplicationCreate, ApplicationEvent, ApplicationStatusUpdate
+from app.core.db import first_or_none
 from app.core.security import get_current_user_id
 from app.core.supabase_client import get_service_client
 
@@ -42,23 +44,19 @@ def create_application(payload: ApplicationCreate, user_id: str = Depends(get_cu
 
 
 def _get_owned_application(client, application_id: str, user_id: str) -> dict:
-    result = (
-        client.table("applications")
-        .select("*")
-        .eq("id", application_id)
-        .eq("user_id", user_id)
-        .maybe_single()
-        .execute()
+    row = first_or_none(
+        client.table("applications").select("*").eq("id", application_id).eq("user_id", user_id)
     )
-    if not result.data:
+    if not row:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Application not found")
-    return result.data
+    return row
 
 
 @router.patch("/{application_id}/status", response_model=Application)
 def update_application_status(
-    application_id: str, payload: ApplicationStatusUpdate, user_id: str = Depends(get_current_user_id)
+    application_id: UUID, payload: ApplicationStatusUpdate, user_id: str = Depends(get_current_user_id)
 ) -> dict:
+    application_id = str(application_id)
     client = get_service_client()
     _get_owned_application(client, application_id, user_id)
 
@@ -84,7 +82,8 @@ def update_application_status(
 
 
 @router.get("/{application_id}/events", response_model=list[ApplicationEvent])
-def list_application_events(application_id: str, user_id: str = Depends(get_current_user_id)) -> list[dict]:
+def list_application_events(application_id: UUID, user_id: str = Depends(get_current_user_id)) -> list[dict]:
+    application_id = str(application_id)
     client = get_service_client()
     _get_owned_application(client, application_id, user_id)
 

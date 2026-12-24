@@ -7,7 +7,7 @@ schemas = ["public", "storage", "graphql_public"]
 
 [db]
 port = 54322
-major_version = 15
+major_version = 17
 
 [studio]
 enabled = true
@@ -17,6 +17,11 @@ port = 54323
 enabled = true
 site_url = "http://localhost:5173"
 additional_redirect_urls = ["http://localhost:5173"]
+# No public sign-up: users are created by an admin (dashboard / admin API).
+enable_signup = false
+
+[auth.email]
+enable_confirmations = false
 
 [auth.external.google]
 enabled = false

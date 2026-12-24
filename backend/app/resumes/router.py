@@ -1,9 +1,11 @@
 import logging
 import uuid
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, status
 
 from app.core.config import Settings, get_settings
+from app.core.db import first_or_none
 from app.core.security import get_current_user_id
 from app.core.supabase_client import get_service_client
 from app.resumes.schemas import Resume
@@ -72,19 +74,15 @@ async def upload_resume(
 
 
 @router.delete("/{resume_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_resume(resume_id: str, user_id: str = Depends(get_current_user_id)) -> None:
+def delete_resume(resume_id: UUID, user_id: str = Depends(get_current_user_id)) -> None:
+    resume_id = str(resume_id)
     client = get_service_client()
-    existing = (
-        client.table("resumes")
-        .select("id, file_path, user_id")
-        .eq("id", resume_id)
-        .eq("user_id", user_id)
-        .maybe_single()
-        .execute()
+    existing = first_or_none(
+        client.table("resumes").select("id, file_path, user_id").eq("id", resume_id).eq("user_id", user_id)
     )
-    if not existing.data:
+    if not existing:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resume not found")
 
     settings = get_settings()
-    client.storage.from_(settings.supabase_resume_bucket).remove([existing.data["file_path"]])
+    client.storage.from_(settings.supabase_resume_bucket).remove([existing["file_path"]])
     client.table("resumes").delete().eq("id", resume_id).eq("user_id", user_id).execute()

@@ -1,5 +1,7 @@
+from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status
 
+from app.core.db import first_or_none
 from app.core.security import get_current_user_id
 from app.core.supabase_client import get_service_client
 from app.jobs.schemas import Job, JobCreate
@@ -23,19 +25,18 @@ def list_jobs(user_id: str = Depends(get_current_user_id)) -> list[dict]:
 
 
 @router.get("/{job_id}", response_model=Job)
-def get_job(job_id: str, user_id: str = Depends(get_current_user_id)) -> dict:
+def get_job(job_id: UUID, user_id: str = Depends(get_current_user_id)) -> dict:
+    job_id = str(job_id)
     client = get_service_client()
-    result = (
+    row = first_or_none(
         client.table("jobs")
         .select("*")
         .eq("id", job_id)
         .or_(f"owner_user_id.is.null,owner_user_id.eq.{user_id}")
-        .maybe_single()
-        .execute()
     )
-    if not result.data:
+    if not row:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found")
-    return result.data
+    return row
 
 
 @router.post("", response_model=Job, status_code=status.HTTP_201_CREATED)

@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 
+from app.core.db import first_or_none
 from app.core.security import get_current_user_id
 from app.core.supabase_client import get_service_client
 from app.profiles.schemas import Profile, ProfileUpdate
@@ -11,8 +12,7 @@ router = APIRouter(prefix="/profiles", tags=["profiles"])
 def get_my_profile(user_id: str = Depends(get_current_user_id)) -> dict | None:
     client = get_service_client()
     # Service role bypasses RLS - filter by user_id explicitly in every query.
-    result = client.table("profiles").select("*").eq("user_id", user_id).maybe_single().execute()
-    return result.data
+    return first_or_none(client.table("profiles").select("*").eq("user_id", user_id))
 
 
 @router.put("/me", response_model=Profile)

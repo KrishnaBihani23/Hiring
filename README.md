@@ -12,7 +12,7 @@ automation is built yet.
 
 - **Frontend**: React + Vite + TypeScript + Tailwind (`/frontend`)
 - **Backend**: FastAPI, Python 3.12 (`/backend`)
-- **Database/Auth/Storage**: Supabase (Postgres, pgvector, Google login, private file storage) (`/supabase`)
+- **Database/Auth/Storage**: Supabase (Postgres, pgvector, email + password login, private file storage) (`/supabase`)
 - **Containerization**: Docker, for the backend
 
 ## Project layout
@@ -48,21 +48,37 @@ supabase/
 Create a project at supabase.com (or run one locally with the Supabase CLI
 and Docker: `supabase start` from the repo root, using `supabase/config.toml`).
 
-Enable Google as an auth provider (Authentication → Providers → Google) and
-set up OAuth credentials in Google Cloud Console. Add your site URL and
-redirect URL to the provider config.
+Login is **email + password** (Supabase Auth). There is no public sign-up
+page. Create users yourself in the dashboard (Authentication → Users → Add
+user → Create new user, tick "Auto Confirm User"), and turn off public
+sign-ups (Authentication → Sign In / Providers → "Allow new users to sign
+up" off). Without that switch, anyone holding the public anon key could
+still call the sign-up API directly, even though the app shows no sign-up form.
+Local Supabase already has sign-up disabled in `supabase/config.toml`.
+
+Google login code is kept but hidden. To turn it on later, set
+`VITE_ENABLE_GOOGLE_LOGIN=true`, enable the Google provider in Supabase and
+add your OAuth credentials and redirect URL.
 
 Apply the migrations in `supabase/migrations/` in order (via `supabase db push`,
 `supabase migration up`, or by running each file's SQL in the SQL editor).
 
 ### 2. Environment variables
 
-Copy `.env.example` to `.env` at the repo root and fill in:
+There is **one** `.env` file, in the repo root, used by both the backend
+and the frontend (`frontend/vite.config.ts` sets `envDir: ".."`). A
+`frontend/.env` is ignored. Copy `.env.example` to `.env` at the repo root
+and fill in:
 
 - `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`
 - `SUPABASE_JWT_ISSUER` (`https://<project-ref>.supabase.co/auth/v1`)
 - `SUPABASE_JWKS_URL` (`https://<project-ref>.supabase.co/auth/v1/.well-known/jwks.json`)
 - `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` (same project, for the frontend)
+- `VITE_API_BASE_URL=http://localhost:8010`
+
+Only variables starting with `VITE_` reach the browser bundle. The build
+refuses to run if a `VITE_` variable name looks like a secret
+(`SERVICE_ROLE`, `SECRET`, `PRIVATE`, `PASSWORD`, `LLM_API_KEY`).
 
 **Never commit `.env`.** Only `.env.example` (with placeholders) is tracked.
 
@@ -79,7 +95,7 @@ cd backend
 py -3.12 -m venv .venv
 .venv\Scripts\activate       # Windows
 pip install -r requirements-dev.txt
-uvicorn app.main:app --reload
+uvicorn app.main:app --reload --port 8010
 ```
 
 Or with Docker (from the repo root, after creating `.env`):
@@ -88,7 +104,8 @@ Or with Docker (from the repo root, after creating `.env`):
 docker compose up --build
 ```
 
-API will be at `http://localhost:8000`. Health check: `GET /health`.
+The backend runs on port **8010** (8000 is used by another project on this
+machine). API will be at `http://localhost:8010`. Health check: `GET /health`.
 
 ### 4. Frontend
 

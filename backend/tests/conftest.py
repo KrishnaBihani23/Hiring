@@ -10,17 +10,25 @@ is not reachable, those tests are skipped (not passed) - see
 tests/test_rls_cross_user.py.
 """
 
+import os
 import time
 import uuid
 
-import pytest
-from cryptography.hazmat.primitives import serialization
-from fastapi.testclient import TestClient
-from jose import jwk, jwt
+from tests.local_supabase import LOCAL_BACKEND_ENV
 
-from app.core.config import Settings, get_settings
-from app.core.security import JWKSClient, get_jwks_client
-from app.main import app
+# Must run before the app is imported: forces every test to use LOCAL
+# Supabase and no LLM key, whatever the root .env contains (real env vars
+# take priority over the .env file).
+os.environ.update(LOCAL_BACKEND_ENV)
+
+import pytest  # noqa: E402
+from cryptography.hazmat.primitives import serialization  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+from jose import jwk, jwt  # noqa: E402
+
+from app.core.config import Settings, get_settings  # noqa: E402
+from app.core.security import JWKSClient, get_jwks_client  # noqa: E402
+from app.main import app  # noqa: E402
 
 TEST_ISSUER = "https://test-project.supabase.co/auth/v1"
 TEST_AUDIENCE = "authenticated"

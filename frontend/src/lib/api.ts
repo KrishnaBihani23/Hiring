@@ -2,8 +2,31 @@ import { supabase } from "./supabase";
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL;
 
+/** An error response from the backend, with the user-facing message the
+ * server sent (the backend never puts file content in error messages). */
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+    readonly detail: unknown,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+function messageFrom(body: unknown, status: number): { message: string; detail: unknown } {
+  const detail = (body as { error?: { message?: unknown } } | null)?.error?.message;
+  if (typeof detail === "string") return { message: detail, detail };
+  if (detail && typeof detail === "object" && typeof (detail as { message?: unknown }).message === "string") {
+    return { message: (detail as { message: string }).message, detail };
+  }
+  if (status === 401) return { message: "Your session has ended. Please sign in again.", detail };
+  return { message: `Request failed (${status}).`, detail };
+}
+
 /** Calls the backend with the current Supabase access token attached.
- * Throws on a non-2xx response. */
+ * Throws ApiError on a non-2xx response. */
 export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   const {
     data: { session },
@@ -17,10 +40,21 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
     headers.set("Content-Type", "application/json");
   }
 
-  const response = await fetch(`${API_BASE_URL}${path}`, { ...init, headers });
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, { ...init, headers });
+  } catch {
+    throw new ApiError(0, "Could not reach the server. Check your connection and try again.", null);
+  }
   if (!response.ok) {
-    const body = await response.text();
-    throw new Error(`API error ${response.status}: ${body}`);
+    let body: unknown = null;
+    try {
+      body = await response.json();
+    } catch {
+      body = null;
+    }
+    const { message, detail } = messageFrom(body, response.status);
+    throw new ApiError(response.status, message, detail);
   }
   if (response.status === 204) {
     return undefined as T;

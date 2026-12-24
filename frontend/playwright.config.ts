@@ -9,6 +9,7 @@ import { localSupabase, REPO_ROOT } from "./e2e/local-supabase";
 const local = localSupabase();
 const FRONTEND_PORT = 5174;
 const BACKEND_PORT = 8010;
+const FAKE_LLM_PORT = 8099;
 const frontendUrl = `http://127.0.0.1:${FRONTEND_PORT}`;
 const python = path.join(REPO_ROOT, "backend", ".venv", process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
 
@@ -20,6 +21,13 @@ export default defineConfig({
   reporter: [["list"]],
   use: { baseURL: frontendUrl, trace: "off" },
   webServer: [
+    {
+      command: `"${python}" -m tests.fake_llm_server --port ${FAKE_LLM_PORT}`,
+      cwd: path.join(REPO_ROOT, "backend"),
+      url: `http://127.0.0.1:${FAKE_LLM_PORT}/health`,
+      reuseExistingServer: false,
+      timeout: 30_000,
+    },
     {
       command: `"${python}" -m uvicorn app.main:app --host 127.0.0.1 --port ${BACKEND_PORT}`,
       cwd: path.join(REPO_ROOT, "backend"),
@@ -33,7 +41,12 @@ export default defineConfig({
         SUPABASE_JWT_ISSUER: `${local.apiUrl}/auth/v1`,
         SUPABASE_JWKS_URL: `${local.apiUrl}/auth/v1/.well-known/jwks.json`,
         BACKEND_CORS_ORIGINS: frontendUrl,
-        LLM_API_KEY: "",
+        // A local fake OpenAI-compatible server (no real AI, no real key).
+        LLM_BASE_URL: `http://127.0.0.1:${FAKE_LLM_PORT}/v1`,
+        LLM_MODEL: "fake-llm",
+        LLM_API_KEY: "fake-local-test-key",
+        RESUME_WORKER_ENABLED: "true",
+        RESUME_WORKER_POLL_SECONDS: "0.5",
         LOG_LEVEL: "WARNING",
       },
     },

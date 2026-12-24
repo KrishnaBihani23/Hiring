@@ -3,19 +3,83 @@ export interface Profile {
   user_id: string;
   full_name: string | null;
   phone: string | null;
+  contact_email: string | null;
   location: string | null;
   headline: string | null;
   years_experience: number | null;
+  links: string[];
+}
+
+export type ResumeStatus = "uploaded" | "processing" | "needs_review" | "completed" | "failed";
+
+export interface ResumeStats {
+  items_extracted?: number;
+  items_dropped?: number;
+  fields_cleared?: number;
+  instructions_removed?: number;
+  input_truncated?: boolean;
+  truncated?: boolean;
 }
 
 export interface Resume {
   id: string;
   user_id: string;
-  file_path: string;
   file_name: string;
-  content_type: string | null;
-  is_primary: boolean;
+  file_kind: "pdf" | "docx" | null;
+  file_size: number | null;
+  status: ResumeStatus;
+  error_code: string | null;
+  notice: string | null;
+  message: string | null;
+  can_retry: boolean;
+  attempts: number;
+  stats: ResumeStats;
+  extracted_contact: { emails?: string[]; phones?: string[]; links?: string[] };
+  processed_at: string | null;
   created_at: string | null;
+}
+
+export type ItemCategory =
+  | "education"
+  | "experience"
+  | "internship"
+  | "project"
+  | "skill"
+  | "certification"
+  | "achievement";
+
+export type ItemData = Record<string, string | string[]>;
+
+export interface ProfileItem {
+  id: string;
+  user_id: string;
+  resume_id: string | null;
+  category: ItemCategory;
+  data: ItemData;
+  source_text: string | null;
+  source: "resume" | "user";
+  verified_status: "verified" | "user_entered" | "user_edited";
+  review_status: "needs_review" | "confirmed";
+  change_type: "new" | "same" | "changed" | null;
+  matches_item_id: string | null;
+  confirmed_at: string | null;
+  created_at: string | null;
+}
+
+export type WorkMode = "onsite" | "remote" | "hybrid";
+export type JobType = "full_time" | "internship" | "part_time" | "contract" | "apprenticeship";
+export type ExperienceLevel = "fresher" | "0-1" | "1-3" | "3-5" | "5+";
+
+export interface JobPreferences {
+  roles: string[];
+  locations: string[];
+  work_modes: WorkMode[];
+  job_types: JobType[];
+  experience_level: ExperienceLevel | null;
+  expected_salary_min: number | null;
+  expected_salary_max: number | null;
+  salary_currency: "INR";
+  salary_period: "yearly" | "monthly";
 }
 
 export interface Job {

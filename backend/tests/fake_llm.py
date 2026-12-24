@@ -1,0 +1,97 @@
+"""A fake LLM provider for automated tests. It never calls a network.
+
+`ScriptedLLM` returns prepared outputs (or raises prepared errors) and records
+what it was asked. `quote_extractor` builds a realistic output by quoting
+lines of the resume it was given, like a well-behaved model would.
+"""
+
+import re
+
+from app.llm.provider import LLMError, LLMResult
+from app.profile_items.categories import CATEGORIES
+
+
+def empty_output() -> dict:
+    return {c.llm_key: [] for c in CATEGORIES.values()}
+
+
+def item(category: str, source_text: str, **fields) -> dict:
+    spec = CATEGORIES[category]
+    out = {name: ([] if name in spec.list_fields else "") for name in spec.fields}
+    out.update(fields)
+    out["source_text"] = source_text
+    return out
+
+
+def output(**lists) -> dict:
+    result = empty_output()
+    for category, items in lists.items():
+        result[CATEGORIES[category].llm_key] = items
+    return result
+
+
+class ScriptedLLM:
+    model = "fake-llm"
+
+    def __init__(self, *responses) -> None:
+        # Each response: a dict (returned), an LLMError (raised), or a
+        # callable taking the user message and returning a dict.
+        self.responses = list(responses)
+        self.calls: list[dict] = []
+
+    def complete_json(self, *, system, user, schema_name, schema, max_output_tokens):
+        self.calls.append({"system": system, "user": user, "schema": schema, "max_output_tokens": max_output_tokens})
+        if not self.responses:
+            raise AssertionError("ScriptedLLM called more times than expected")
+        response = self.responses.pop(0) if len(self.responses) > 1 else self.responses[0]
+        if isinstance(response, LLMError):
+            raise response
+        content = response(user) if callable(response) else response
+        return LLMResult(content=content, input_tokens=len(system + user) // 4, output_tokens=200, model=self.model)
+
+
+def resume_text_from(user_message: str) -> str:
+    match = re.search(r"<<<RESUME_START>>>\n(.*)\n<<<RESUME_END>>>", user_message, re.S)
+    assert match, "resume text was not wrapped in the expected markers"
+    return match.group(1)
+
+
+def quote_extractor(user_message: str) -> dict:
+    """Behaves like a careful model on the sample resumes: every value is
+    copied from a line of the resume and that line is the source quote."""
+    text = resume_text_from(user_message)
+    lines = [line.strip() for line in text.split("\n") if line.strip()]
+
+    def line_with(fragment: str) -> str | None:
+        return next((line for line in lines if fragment in line), None)
+
+    result = empty_output()
+    if (src := line_with("Sample Institute of Technology")):
+        grade = re.search(r"CGPA: ([\d.]+/10)", text)
+        result["education"].append(item("education", src, institution="Sample Institute of Technology, Pune",
+                                         degree="B.Tech", field_of_study="Computer Science and Engineering",
+                                         grade=grade.group(1) if grade else ""))
+    if (src := line_with("Demo College of Engineering")):
+        result["education"].append(item("education", src, institution="Demo College of Engineering",
+                                         degree="B.E.", field_of_study="Electronics and Communication",
+                                         start_date="2019", end_date="2023", grade="7.9 CGPA", location="Chennai"))
+    if (src := line_with("Demo Fintech")):
+        result["internships"].append(item("internship", src, organization="Demo Fintech Pvt Ltd",
+                                          title="Software Development Intern", location="Bengaluru",
+                                          start_date="May 2024", end_date="July 2024"))
+    if (src := line_with("Placeholder Systems")):
+        result["experience"].append(item("experience", src, organization="Placeholder Systems Ltd",
+                                         title="Associate Software Engineer", location="Hyderabad",
+                                         start_date="Aug 2023", end_date="Present"))
+    if (src := line_with("Campus Canteen App")):
+        result["projects"].append(item("project", src, name="Campus Canteen App",
+                                       technologies=["React Native", "Firebase"]))
+    if (src := line_with("Python, Java, SQL")):
+        for skill in ("Python", "Java", "SQL", "React", "Git"):
+            result["skills"].append(item("skill", src, name=skill))
+    if (src := line_with("AWS Certified")):
+        result["certifications"].append(item("certification", src, name="AWS Certified Cloud Practitioner",
+                                             issuer="Amazon Web Services", date="2024"))
+    if (src := line_with("Winner, Sample Hackathon")):
+        result["achievements"].append(item("achievement", src, title="Winner, Sample Hackathon 2023", date="2023"))
+    return result

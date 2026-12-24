@@ -29,6 +29,37 @@ class Settings(BaseSettings):
 
     backend_cors_origins: str = "http://localhost:5173"
 
+    # --- LLM (any OpenAI-compatible chat completions API) ---
+    # Leave LLM_API_KEY empty to run without AI: uploads still work, contact
+    # details are still found by code, and everything else is entered by hand.
+    llm_base_url: str = ""
+    llm_model: str = ""
+    llm_api_key: str = ""
+    # "json_schema" (strict structured output) or "json_object" for providers
+    # that only support JSON mode. Output is validated by code either way.
+    llm_response_format: str = "json_schema"
+    llm_timeout_seconds: float = 60.0
+    llm_max_retries: int = 2
+    llm_max_input_chars: int = 24000
+    llm_max_output_tokens: int = 4000
+    llm_daily_limit_per_user: int = 10
+    # Optional, only used to report cost per resume (USD per 1M tokens).
+    llm_input_cost_per_mtok: float = 0.0
+    llm_output_cost_per_mtok: float = 0.0
+
+    # --- Resume processing worker ---
+    resume_worker_enabled: bool = True
+    resume_worker_poll_seconds: float = 2.0
+    # A resume stuck in "processing" longer than this (server restarted
+    # mid-way) is picked up again. Must exceed the worst-case processing time.
+    resume_stale_after_seconds: int = 600
+    resume_max_attempts: int = 3
+    resume_extract_timeout_seconds: float = 30.0
+
+    @property
+    def llm_configured(self) -> bool:
+        return bool(self.llm_api_key.strip() and self.llm_base_url.strip() and self.llm_model.strip())
+
     @property
     def cors_origins_list(self) -> list[str]:
         return [o.strip() for o in self.backend_cors_origins.split(",") if o.strip()]

@@ -1,3 +1,6 @@
+import logging
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -12,13 +15,36 @@ from app.core.middleware import RequestContextMiddleware
 from app.documents.router import router as documents_router
 from app.jobs.router import router as jobs_router
 from app.matching.router import router as matching_router
+from app.profile_items.router import router as profile_items_router
 from app.profiles.router import router as profiles_router
+from app.resumes.processing import ResumeWorker
 from app.resumes.router import router as resumes_router
 
 settings = get_settings()
 configure_logging(settings.log_level)
 
-app = FastAPI(title="Hiring API", version="0.1.0")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    # Resume processing runs in a background thread of this process. Jobs are
+    # stored in the database, so a restart loses nothing (see processing.py).
+    worker = None
+    if settings.resume_worker_enabled:
+        if settings.supabase_url and settings.supabase_service_role_key:
+            worker = ResumeWorker(settings)
+        else:
+            logging.getLogger("app").warning("resume_worker_not_started_supabase_not_configured")
+    if worker:
+        worker.start()
+    try:
+        yield
+    finally:
+        if worker:
+            worker.stop()
+
+
+app = FastAPI(title="Hiring API", version="0.2.0", lifespan=lifespan)
 
 app.add_middleware(RequestContextMiddleware)
 app.add_middleware(
@@ -39,6 +65,7 @@ def health() -> dict:
 
 app.include_router(auth_router)
 app.include_router(profiles_router)
+app.include_router(profile_items_router)
 app.include_router(resumes_router)
 app.include_router(jobs_router)
 app.include_router(companies_router)

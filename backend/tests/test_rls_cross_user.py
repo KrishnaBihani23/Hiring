@@ -6,11 +6,11 @@ Requires `supabase start` (Docker) running locally with these migrations
 applied. If it is not reachable, every test in this module is SKIPPED,
 not passed - check the skip reason to see why.
 
-Note on scope: resumes are not referenced by any other table in this
-foundation (no resume_id column anywhere), so "link a document to another
-user's resume" has no code path to test yet. The equivalent real gap -
-linking a job_matches/applications row to another user's *private job* -
-is covered below and is enforced by migration 0009.
+Links between rows (application_events -> applications, generated_documents
+-> resumes/applications/jobs, applications -> generated_documents,
+profile_items -> resumes/profile_items, any row -> a private job) are covered
+in section 3, including that even the service role cannot create a cross-user
+link (migration 0010 uses composite foreign keys and a trigger).
 """
 
 import uuid
@@ -59,8 +59,34 @@ ALL_USER_TABLES = [
     "generated_documents",
     "applications",
     "application_events",
+    "profile_items",
+    "resume_texts",
+    "job_preferences",
+    "llm_usage",
 ]
 ALL_TABLES = ALL_USER_TABLES + ["jobs", "companies", "company_contacts"]
+
+MINIMAL_PDF = b"%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF"
+
+
+def _service_upload(path: str, content: bytes = MINIMAL_PDF) -> None:
+    resp = httpx.post(
+        f"{LOCAL_SUPABASE_URL}/storage/v1/object/resumes/{path}",
+        headers={"apikey": LOCAL_SERVICE_ROLE_KEY, "Authorization": f"Bearer {LOCAL_SERVICE_ROLE_KEY}",
+                 "Content-Type": "application/pdf"},
+        content=content,
+        timeout=10,
+    )
+    assert resp.status_code in (200, 201), resp.text
+
+
+def _service_remove(path: str) -> None:
+    httpx.request(
+        "DELETE",
+        f"{LOCAL_SUPABASE_URL}/storage/v1/object/resumes/{path}",
+        headers={"apikey": LOCAL_SERVICE_ROLE_KEY, "Authorization": f"Bearer {LOCAL_SERVICE_ROLE_KEY}"},
+        timeout=10,
+    )
 
 
 # --------------------------------------------------------------------------
@@ -404,18 +430,9 @@ def test_user_cannot_create_application_for_another_users_private_job(two_users)
 def test_user_cannot_access_another_users_resume_file(two_users):
     user_a, user_b = two_users
 
-    file_path = f"{user_a['id']}/cross-user-test.txt"
-    upload_resp = httpx.post(
-        f"{LOCAL_SUPABASE_URL}/storage/v1/object/resumes/{file_path}",
-        headers={
-            "apikey": LOCAL_ANON_KEY,
-            "Authorization": f"Bearer {user_a['access_token']}",
-            "Content-Type": "text/plain",
-        },
-        content=b"fake resume contents",
-        timeout=10,
-    )
-    assert upload_resp.status_code in (200, 201), upload_resp.text
+    # Seeded through the backend's role: users can no longer upload directly.
+    file_path = f"{user_a['id']}/cross-user-test.pdf"
+    _service_upload(file_path)
 
     try:
         # read
@@ -432,23 +449,23 @@ def test_user_cannot_access_another_users_resume_file(two_users):
             headers={
                 "apikey": LOCAL_ANON_KEY,
                 "Authorization": f"Bearer {user_b['access_token']}",
-                "Content-Type": "text/plain",
+                "Content-Type": "application/pdf",
             },
-            content=b"overwritten by B",
+            content=b"%PDF-1.4 overwritten by B",
             timeout=10,
         )
         assert overwrite_as_b.status_code in (400, 403, 404)
 
         # upload a new file into A's folder as B
-        new_file_path = f"{user_a['id']}/planted-by-b.txt"
+        new_file_path = f"{user_a['id']}/planted-by-b.pdf"
         upload_as_b = httpx.post(
             f"{LOCAL_SUPABASE_URL}/storage/v1/object/resumes/{new_file_path}",
             headers={
                 "apikey": LOCAL_ANON_KEY,
                 "Authorization": f"Bearer {user_b['access_token']}",
-                "Content-Type": "text/plain",
+                "Content-Type": "application/pdf",
             },
-            content=b"planted",
+            content=b"%PDF-1.4 planted",
             timeout=10,
         )
         assert upload_as_b.status_code in (400, 403, 404)
@@ -469,14 +486,10 @@ def test_user_cannot_access_another_users_resume_file(two_users):
             timeout=10,
         )
         assert download_as_a.status_code == 200
-        assert download_as_a.content == b"fake resume contents"
+        assert download_as_a.content == MINIMAL_PDF
     finally:
-        httpx.request(
-            "DELETE",
-            f"{LOCAL_SUPABASE_URL}/storage/v1/object/resumes/{file_path}",
-            headers={"apikey": LOCAL_ANON_KEY, "Authorization": f"Bearer {user_a['access_token']}"},
-            timeout=10,
-        )
+        _service_remove(file_path)
+        _service_remove(f"{user_a['id']}/planted-by-b.pdf")
 
 
 # --------------------------------------------------------------------------
@@ -565,18 +578,8 @@ def test_anonymous_cannot_read_any_table(table):
 
 def test_anonymous_cannot_read_resume_file(two_users):
     user_a, _ = two_users
-    file_path = f"{user_a['id']}/anon-test.txt"
-    upload_resp = httpx.post(
-        f"{LOCAL_SUPABASE_URL}/storage/v1/object/resumes/{file_path}",
-        headers={
-            "apikey": LOCAL_ANON_KEY,
-            "Authorization": f"Bearer {user_a['access_token']}",
-            "Content-Type": "text/plain",
-        },
-        content=b"private",
-        timeout=10,
-    )
-    assert upload_resp.status_code in (200, 201), upload_resp.text
+    file_path = f"{user_a['id']}/anon-test.pdf"
+    _service_upload(file_path)
 
     try:
         download_as_anon = httpx.get(
@@ -586,9 +589,238 @@ def test_anonymous_cannot_read_resume_file(two_users):
         )
         assert download_as_anon.status_code in (400, 401, 403, 404)
     finally:
-        httpx.request(
-            "DELETE",
-            f"{LOCAL_SUPABASE_URL}/storage/v1/object/resumes/{file_path}",
-            headers={"apikey": LOCAL_ANON_KEY, "Authorization": f"Bearer {user_a['access_token']}"},
-            timeout=10,
+        _service_remove(file_path)
+
+
+# --------------------------------------------------------------------------
+# 3b. No link from one user's row to another user's application, document,
+#     resume, private job or profile item - through any table, and not even
+#     through the service role (composite foreign keys + trigger, 0010).
+# --------------------------------------------------------------------------
+
+
+def _rest_post(token: str, table: str, payload: dict) -> httpx.Response:
+    return httpx.post(
+        f"{LOCAL_SUPABASE_URL}/rest/v1/{table}",
+        headers={**_rest_headers(token), "Prefer": "return=representation"},
+        json=payload,
+        timeout=10,
+    )
+
+
+def _service_post(table: str, payload: dict) -> httpx.Response:
+    return httpx.post(
+        f"{LOCAL_SUPABASE_URL}/rest/v1/{table}",
+        headers={**_service_headers(), "Prefer": "return=representation"},
+        json=payload,
+        timeout=10,
+    )
+
+
+@pytest.fixture
+def b_records(two_users, shared_job):
+    """User B's application, document, resume, private job and profile item."""
+    _, user_b = two_users
+    b = user_b["id"]
+    application = _service_insert("applications", {"user_id": b, "job_id": shared_job["id"]})
+    document = _service_insert("generated_documents", {"user_id": b, "document_type": "cover_letter"})
+    resume = _service_insert("resumes", {"user_id": b, "file_path": f"{b}/r.pdf", "file_name": "r.pdf"})
+    private_job = _private_job_for(b)
+    item = _service_insert("profile_items", {
+        "user_id": b, "resume_id": resume["id"], "category": "skill", "data": {"name": "Go"},
+        "source_text": "Go", "source": "resume", "verified_status": "verified",
+    })
+    yield {"application": application, "document": document, "resume": resume,
+           "private_job": private_job, "item": item}
+    _service_delete("profile_items", item["id"])
+    _service_delete("applications", application["id"])
+    _service_delete("generated_documents", document["id"])
+    _service_delete("resumes", resume["id"])
+    _service_delete("jobs", private_job["id"])
+
+
+def _a_link_attempts(a: str, b_rec: dict, shared_job: dict) -> list[tuple[str, dict]]:
+    """Rows owned by user A that point at one of user B's records."""
+    return [
+        ("application_events", {"user_id": a, "application_id": b_rec["application"]["id"], "event_type": "note"}),
+        ("generated_documents", {"user_id": a, "document_type": "resume", "resume_id": b_rec["resume"]["id"]}),
+        ("generated_documents", {"user_id": a, "document_type": "resume", "application_id": b_rec["application"]["id"]}),
+        ("generated_documents", {"user_id": a, "document_type": "resume", "job_id": b_rec["private_job"]["id"]}),
+        ("applications", {"user_id": a, "job_id": shared_job["id"], "document_id": b_rec["document"]["id"]}),
+        ("applications", {"user_id": a, "job_id": b_rec["private_job"]["id"]}),
+        ("job_matches", {"user_id": a, "job_id": b_rec["private_job"]["id"]}),
+        ("profile_items", {"user_id": a, "resume_id": b_rec["resume"]["id"], "category": "skill",
+                           "data": {"name": "Go"}, "source_text": "Go", "source": "resume",
+                           "verified_status": "verified"}),
+        ("profile_items", {"user_id": a, "category": "skill", "data": {"name": "Go"}, "source": "user",
+                           "verified_status": "user_entered", "matches_item_id": b_rec["item"]["id"]}),
+        ("resume_texts", {"user_id": a, "resume_id": b_rec["resume"]["id"], "redacted_text": "x", "char_count": 1}),
+    ]
+
+
+def test_user_cannot_link_own_rows_to_another_users_records(two_users, shared_job, b_records):
+    user_a, _ = two_users
+    for table, payload in _a_link_attempts(user_a["id"], b_records, shared_job):
+        resp = _rest_post(user_a["access_token"], table, payload)
+        assert resp.status_code in (400, 401, 403, 409), f"{table} {list(payload)}: got {resp.status_code} {resp.text}"
+
+
+def test_even_the_backend_role_cannot_create_cross_user_links(two_users, shared_job, b_records):
+    """Defence in depth: a backend bug cannot link users' data either."""
+    user_a, _ = two_users
+    for table, payload in _a_link_attempts(user_a["id"], b_records, shared_job):
+        resp = _service_post(table, payload)
+        assert resp.status_code in (400, 403, 409), f"{table} {list(payload)}: got {resp.status_code} {resp.text}"
+
+
+def test_user_cannot_repoint_own_row_to_another_users_record(two_users, shared_job, b_records):
+    user_a, _ = two_users
+    a = user_a["id"]
+    application = _service_insert("applications", {"user_id": a, "job_id": shared_job["id"]})
+    document = _service_insert("generated_documents", {"user_id": a, "document_type": "resume"})
+    match = _service_insert("job_matches", {"user_id": a, "job_id": shared_job["id"]})
+    try:
+        for table, row, patch in [
+            ("applications", application, {"document_id": b_records["document"]["id"]}),
+            ("applications", application, {"job_id": b_records["private_job"]["id"]}),
+            ("generated_documents", document, {"application_id": b_records["application"]["id"]}),
+            ("generated_documents", document, {"resume_id": b_records["resume"]["id"]}),
+            ("job_matches", match, {"job_id": b_records["private_job"]["id"]}),
+        ]:
+            resp = httpx.patch(
+                f"{LOCAL_SUPABASE_URL}/rest/v1/{table}",
+                headers={**_rest_headers(user_a["access_token"]), "Prefer": "return=representation"},
+                params={"id": f"eq.{row['id']}"}, json=patch, timeout=10,
+            )
+            assert resp.status_code in (400, 401, 403, 409), f"{table} {patch}: {resp.status_code} {resp.text}"
+            after = _service_get(table, row["id"])
+            for key in patch:
+                assert after[key] == row[key], f"{table}.{key} was re-pointed"
+    finally:
+        _service_delete("job_matches", match["id"])
+        _service_delete("applications", application["id"])
+        _service_delete("generated_documents", document["id"])
+
+
+def test_same_user_links_still_work(two_users, shared_job):
+    """The restrictions do not block a user linking their own records."""
+    user_a, _ = two_users
+    a, token = user_a["id"], user_a["access_token"]
+    job = _private_job_for(a)
+    doc = _rest_post(token, "generated_documents", {"user_id": a, "document_type": "resume", "job_id": job["id"]})
+    assert doc.status_code == 201, doc.text
+    app_resp = _rest_post(token, "applications", {"user_id": a, "job_id": job["id"], "document_id": doc.json()[0]["id"]})
+    assert app_resp.status_code == 201, app_resp.text
+    event = _rest_post(token, "application_events",
+                       {"user_id": a, "application_id": app_resp.json()[0]["id"], "event_type": "note"})
+    assert event.status_code == 201, event.text
+    _service_delete("applications", app_resp.json()[0]["id"])
+    _service_delete("generated_documents", doc.json()[0]["id"])
+    _service_delete("jobs", job["id"])
+
+
+def test_job_owner_cannot_be_changed_even_by_the_backend(two_users):
+    user_a, user_b = two_users
+    job = _private_job_for(user_a["id"])
+    try:
+        resp = httpx.patch(
+            f"{LOCAL_SUPABASE_URL}/rest/v1/jobs",
+            headers={**_service_headers(), "Prefer": "return=representation"},
+            params={"id": f"eq.{job['id']}"}, json={"owner_user_id": user_b["id"]}, timeout=10,
         )
+        assert resp.status_code in (400, 403), resp.text
+        assert _service_get("jobs", job["id"])["owner_user_id"] == user_a["id"]
+    finally:
+        _service_delete("jobs", job["id"])
+
+
+# --------------------------------------------------------------------------
+# 4b. Original files are written only by the backend: a user cannot upload,
+#     overwrite or delete even inside their own folder directly.
+# --------------------------------------------------------------------------
+
+
+def test_user_cannot_write_own_storage_folder_directly(two_users):
+    user_a, _ = two_users
+    own = f"{user_a['id']}/original.pdf"
+    _service_upload(own)
+    headers = {"apikey": LOCAL_ANON_KEY, "Authorization": f"Bearer {user_a['access_token']}",
+               "Content-Type": "application/pdf"}
+    try:
+        upload = httpx.post(f"{LOCAL_SUPABASE_URL}/storage/v1/object/resumes/{user_a['id']}/direct.pdf",
+                            headers=headers, content=MINIMAL_PDF, timeout=10)
+        assert upload.status_code in (400, 403), upload.text
+        overwrite = httpx.put(f"{LOCAL_SUPABASE_URL}/storage/v1/object/resumes/{own}",
+                              headers=headers, content=b"%PDF-1.4 changed", timeout=10)
+        assert overwrite.status_code in (400, 403, 404), overwrite.text
+        delete = httpx.request("DELETE", f"{LOCAL_SUPABASE_URL}/storage/v1/object/resumes/{own}",
+                               headers=headers, timeout=10)
+        assert delete.status_code in (200, 400, 403, 404), delete.text
+        still_there = httpx.get(f"{LOCAL_SUPABASE_URL}/storage/v1/object/resumes/{own}", headers=headers, timeout=10)
+        assert still_there.status_code == 200 and still_there.content == MINIMAL_PDF
+    finally:
+        _service_remove(own)
+        _service_remove(f"{user_a['id']}/direct.pdf")
+
+
+# --------------------------------------------------------------------------
+# 7. Backend-only tables: a user can read their own rows but cannot write
+#    them directly (no forged "verified" items, no re-pointed files).
+# --------------------------------------------------------------------------
+
+
+def test_user_cannot_write_backend_only_tables_even_for_themselves(two_users):
+    user_a, _ = two_users
+    a, token = user_a["id"], user_a["access_token"]
+    resume = _service_insert("resumes", {"user_id": a, "file_path": f"{a}/mine.pdf", "file_name": "mine.pdf"})
+    try:
+        for table, payload in [
+            ("resumes", {"user_id": a, "file_path": f"{a}/x.pdf", "file_name": "x.pdf"}),
+            ("profile_items", {"user_id": a, "resume_id": resume["id"], "category": "skill", "data": {"name": "Go"},
+                               "source_text": "Go", "source": "resume", "verified_status": "verified"}),
+            ("profile_items", {"user_id": a, "category": "skill", "data": {"name": "Go"}, "source": "user",
+                               "verified_status": "user_entered"}),
+            ("resume_texts", {"user_id": a, "resume_id": resume["id"], "redacted_text": "x", "char_count": 1}),
+            ("llm_usage", {"user_id": a, "request_count": 0}),
+        ]:
+            resp = _rest_post(token, table, payload)
+            assert resp.status_code in (401, 403), f"{table}: {resp.status_code} {resp.text}"
+
+        # Re-pointing a resume at another file, or changing its status, has no effect.
+        patch = httpx.patch(
+            f"{LOCAL_SUPABASE_URL}/rest/v1/resumes",
+            headers={**_rest_headers(token), "Prefer": "return=representation"},
+            params={"id": f"eq.{resume['id']}"},
+            json={"file_path": f"{uuid.uuid4()}/someone-else.pdf", "status": "completed"}, timeout=10,
+        )
+        assert patch.status_code in (200, 401, 403)
+        if patch.status_code == 200:
+            assert patch.json() == []
+        after = _service_get("resumes", resume["id"])
+        assert after["file_path"] == f"{a}/mine.pdf" and after["status"] == "uploaded"
+
+        # The row is still readable by its owner.
+        own = httpx.get(f"{LOCAL_SUPABASE_URL}/rest/v1/resumes", headers=_rest_headers(token),
+                        params={"id": f"eq.{resume['id']}"}, timeout=10)
+        assert own.status_code == 200 and len(own.json()) == 1
+    finally:
+        _service_delete("resumes", resume["id"])
+
+
+def test_resume_file_path_must_be_in_owners_folder(two_users):
+    user_a, user_b = two_users
+    resp = _service_post("resumes", {"user_id": user_a["id"], "file_path": f"{user_b['id']}/b.pdf", "file_name": "b.pdf"})
+    assert resp.status_code == 400, resp.text
+
+
+@pytest.mark.parametrize("function,args", [
+    ("claim_resume_job", {"p_stale_seconds": 0, "p_max_attempts": 99}),
+    ("llm_consume", {"p_user_id": str(uuid.uuid4()), "p_daily_limit": 1000}),
+    ("llm_record_tokens", {"p_user_id": str(uuid.uuid4()), "p_input": 1, "p_output": 1}),
+    ("enforce_visible_job", {}),
+])
+def test_internal_functions_cannot_be_called_by_users(two_users, function, args):
+    user_a, _ = two_users
+    for headers in (_rest_headers(user_a["access_token"]), _anon_headers()):
+        resp = httpx.post(f"{LOCAL_SUPABASE_URL}/rest/v1/rpc/{function}", headers=headers, json=args, timeout=10)
+        assert resp.status_code in (401, 403, 404), f"{function}: {resp.status_code} {resp.text}"

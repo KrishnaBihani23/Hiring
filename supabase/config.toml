@@ -1,0 +1,28 @@
+project_id = "hiring"
+
+[api]
+enabled = true
+port = 54321
+schemas = ["public", "storage", "graphql_public"]
+
+[db]
+port = 54322
+major_version = 15
+
+[studio]
+enabled = true
+port = 54323
+
+[auth]
+enabled = true
+site_url = "http://localhost:5173"
+additional_redirect_urls = ["http://localhost:5173"]
+
+[auth.external.google]
+enabled = false
+client_id = ""
+secret = ""
+# Fill in client_id/secret (or enable=true) once Google OAuth credentials exist.
+
+[storage]
+enabled = true

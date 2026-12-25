@@ -25,6 +25,7 @@ from app.profile_items.categories import (
     MAX_SOURCE_TEXT,
     clean_data,
     content_key,
+    has_required,
     llm_output_schema,
     normalize,
 )
@@ -41,6 +42,7 @@ Rules:
 - Copy every value exactly as written, character for character.
 - If a value is not written, use an empty string (or an empty list). Do not write "N/A", "Unknown" or similar.
 - Put each item in the right list: education, experience (jobs), internships, projects, skills (one entry per skill), certifications, achievements (awards, honours, competition results, publications).
+- Put each value in the field its schema description names. Include school entries such as Class X and Class XII (put the level in degree) even when there is no degree or school name. Project technologies never go in role. An achievement's title is the event or award name; its placing (e.g. Winner) goes in result.
 - For every item, source_text must be one exact, contiguous quote copied from the resume (at most 300 characters) that contains the item's main details.
 - Email addresses and phone numbers have been replaced with [EMAIL] and [PHONE]; do not try to restore them.
 - Return only the JSON object required by the schema."""
@@ -143,6 +145,91 @@ def _value_in_text(value: str, normalized_text: str) -> bool:
     return bool(candidate) and candidate in normalized_text
 
 
+# --- Field tidying -----------------------------------------------------------
+# Runs after every value has been checked against the resume. It only MOVES
+# verified values between fields, or copies an exact substring of the verified
+# source quote - it never creates text that is not in the resume.
+
+_ROLE_WORD_RE = re.compile(
+    r"\b(?:lead|leader|developer|engineer|designer|manager|member|intern|analyst|architect|researcher|"
+    r"contributor|maintainer|owner|author|co-?founder|founder|head|coordinator|mentor|tester|programmer|"
+    r"scientist|captain|volunteer|president|secretary|consultant|admin|administrator|solo|individual|"
+    r"full[- ]?stack|front[- ]?end|back[- ]?end|team)\b",
+    re.IGNORECASE,
+)
+_RESULT_RE = re.compile(
+    r"(?:winners?|won|champions?|runners?[- ]?up|(?:semi[- ]?)?finalists?|honou?rable\s+mention|"
+    r"(?:1st|2nd|3rd|first|second|third)(?:\s+(?:place|prize|position|rank|runner[- ]?up))?|"
+    r"(?:gold|silver|bronze)(?:\s+medal(?:ist)?)?|(?:all[- ]india\s+)?rank\s*#?\s*\d+|top\s+\d+%?)",
+    re.IGNORECASE,
+)
+_SEPARATORS = " ,;:-|\u2013\u2014"  # never brackets: "(team of 4)" must stay whole
+
+
+def _split_technologies(text: str) -> list[str]:
+    return [part.strip() for part in re.split(r"[,/|;]|\band\b", text) if part.strip()]
+
+
+def _strip_result(source: str, result: str) -> str:
+    """The source quote without a leading or trailing result word."""
+    pattern = re.compile(rf"^\s*{re.escape(result)}[\s{re.escape(_SEPARATORS)}]*|[\s{re.escape(_SEPARATORS)}]*{re.escape(result)}\s*$", re.I)
+    return pattern.sub("", source, count=1).strip(_SEPARATORS + " ")
+
+
+def tidy_item(category: str, data: dict, source_text: str) -> dict:
+    data = dict(data)
+    if category == "project":
+        role = data.get("role", "")
+        if role and not _ROLE_WORD_RE.search(role):
+            # e.g. role "Python": a technology in the wrong field.
+            techs = list(data.get("technologies") or [])
+            known = {normalize(t) for t in techs}
+            for tech in _split_technologies(role):
+                if normalize(tech) not in known:
+                    techs.append(tech)
+                    known.add(normalize(tech))
+            data["technologies"] = techs
+            data["role"] = ""
+
+    elif category == "achievement":
+        title, result, description = data.get("title", ""), data.get("result", ""), data.get("description", "")
+        if title and _RESULT_RE.fullmatch(title.strip()):
+            # The title is only a placing ("Winner"): it is the result; the
+            # event name is the rest of the quote, or the description.
+            result = result or title
+            event = _strip_result(source_text, title)
+            if event and normalize(event) != normalize(title):
+                if normalize(description) and normalize(description) in normalize(event):
+                    description = ""
+                bracket = re.fullmatch(r"(.+?)\s*\(([^()]+)\)", event)
+                if bracket and not description:
+                    event, description = bracket.group(1).strip(_SEPARATORS + " "), bracket.group(2).strip()
+                title = event
+            elif description:
+                title, description = description, ""
+        if re.fullmatch(r"#?\d+", result.strip()):
+            # "3" alone says nothing; use the wording around it ("rank 3").
+            near = re.search(rf"\b(?:rank|ranked|position|place)\s*#?\s*{re.escape(result.strip().lstrip('#'))}\b",
+                             f"{title} {source_text}", re.IGNORECASE)
+            result = near.group(0) if near else result
+        if normalize(result) == normalize(title):
+            result = ""
+        if normalize(description) in (normalize(title), normalize(result)):
+            description = ""
+        data.update(title=title, result=result, description=description)
+
+    elif category == "education":
+        if not data.get("degree"):
+            # "Class XII, Example Public School, 2021, 92%": the level is the degree.
+            match = re.search(
+                r"\b(?:class|std\.?|standard)\s*(?:xii|x|12|10)(?:th)?\b|\b(?:10|12)th\b|\b(?:hsc|ssc|sslc|hssc|puc)\b",
+                source_text, re.IGNORECASE,
+            )
+            if match:
+                data["degree"] = match.group(0)
+    return data
+
+
 def verify_output(content: dict, redacted_text: str) -> ExtractionOutcome:
     """Validates the LLM JSON and keeps only what is found in the resume.
     Raises LLMError("ai_invalid_output") if the JSON has the wrong shape."""
@@ -186,7 +273,8 @@ def verify_output(content: dict, redacted_text: str) -> ExtractionOutcome:
                     data[name] = ""
                     outcome.fields_cleared += 1
 
-            if not data[category.required]:
+            data = tidy_item(category.name, data, source_text)
+            if not has_required(category, data):
                 outcome.items_dropped += 1
                 continue
 

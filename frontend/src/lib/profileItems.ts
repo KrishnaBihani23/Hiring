@@ -13,7 +13,8 @@ export interface CategorySpec {
   name: ItemCategory;
   label: string;
   plural: string;
-  required: string;
+  required: string; // main field, used for the title
+  requiredAny?: string[]; // an item needs at least one of these (default: [required])
   fields: FieldSpec[];
 }
 
@@ -25,9 +26,10 @@ const dates: FieldSpec[] = [
 export const CATEGORIES: CategorySpec[] = [
   {
     name: "education", label: "Education", plural: "Education", required: "institution",
+    requiredAny: ["institution", "degree"],
     fields: [
       { name: "institution", label: "Institution" },
-      { name: "degree", label: "Degree", placeholder: "e.g. B.Tech" },
+      { name: "degree", label: "Degree or class", placeholder: "e.g. B.Tech, Class XII" },
       { name: "field_of_study", label: "Field of study" },
       ...dates,
       { name: "grade", label: "Grade", placeholder: "e.g. 8.6 CGPA" },
@@ -79,7 +81,8 @@ export const CATEGORIES: CategorySpec[] = [
   {
     name: "achievement", label: "Achievement", plural: "Achievements", required: "title",
     fields: [
-      { name: "title", label: "Achievement" },
+      { name: "title", label: "Event or award", placeholder: "e.g. Smart India Hackathon 2023" },
+      { name: "result", label: "Result", placeholder: "e.g. Winner, 2nd place" },
       { name: "date", label: "Date" },
       { name: "description", label: "Details", long: true },
     ],
@@ -95,11 +98,31 @@ export function emptyData(category: CategorySpec): ItemData {
   return Object.fromEntries(category.fields.map((f) => [f.name, f.list ? [] : ""]));
 }
 
+export function requiredFields(spec: CategorySpec): string[] {
+  return spec.requiredAny ?? [spec.required];
+}
+
+const SECOND_FIELD: Partial<Record<ItemCategory, string>> = {
+  education: "degree",
+  experience: "title",
+  internship: "title",
+  certification: "issuer",
+  achievement: "result",
+};
+
+function norm(value: unknown): string {
+  return typeof value === "string" ? value.trim().toLowerCase() : "";
+}
+
 export function itemTitle(category: ItemCategory, data: ItemData): string {
   const spec = CATEGORY_BY_NAME[category];
-  const main = String(data[spec.required] ?? "");
-  const second = category === "education" ? data.degree : category === "skill" ? "" : data.title ?? data.issuer;
-  return [main, second].filter((v) => typeof v === "string" && v).join(" - ") || "(untitled)";
+  const parts: string[] = [];
+  for (const name of [spec.required, SECOND_FIELD[category]]) {
+    const value = name ? data[name] : undefined;
+    // Never show the same value twice ("Winner - Winner").
+    if (typeof value === "string" && value.trim() && !parts.some((p) => norm(p) === norm(value))) parts.push(value.trim());
+  }
+  return parts.join(" - ") || "(untitled)";
 }
 
 export function fieldValue(value: string | string[] | undefined): string {

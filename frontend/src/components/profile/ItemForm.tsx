@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { CATEGORY_BY_NAME, fieldValue } from "../../lib/profileItems";
+import { CATEGORY_BY_NAME, fieldValue, requiredFields } from "../../lib/profileItems";
 import type { ItemCategory, ItemData } from "../../lib/types";
 
 interface ItemFormProps {
@@ -22,8 +22,10 @@ export function ItemForm({ category, initial, submitLabel, onSubmit, onCancel }:
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
-    if (!values[spec.required]?.trim()) {
-      setError(`Please fill in "${spec.fields.find((f) => f.name === spec.required)?.label}".`);
+    const needed = requiredFields(spec);
+    if (!needed.some((name) => values[name]?.trim())) {
+      const labels = needed.map((name) => `"${spec.fields.find((f) => f.name === name)?.label}"`);
+      setError(`Please fill in ${labels.join(" or ")}.`);
       return;
     }
     const data: ItemData = {};
@@ -51,7 +53,7 @@ export function ItemForm({ category, initial, submitLabel, onSubmit, onCancel }:
           <div key={field.name} className={field.long ? "sm:col-span-2" : undefined}>
             <label className="block text-xs font-medium text-slate-600" htmlFor={`${category}-${field.name}`}>
               {field.label}
-              {field.name === spec.required && " *"}
+              {requiredFields(spec).length === 1 && field.name === spec.required && " *"}
             </label>
             {field.long ? (
               <textarea

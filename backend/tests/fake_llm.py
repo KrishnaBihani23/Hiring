@@ -93,5 +93,5 @@ def quote_extractor(user_message: str) -> dict:
         result["certifications"].append(item("certification", src, name="AWS Certified Cloud Practitioner",
                                              issuer="Amazon Web Services", date="2024"))
     if (src := line_with("Winner, Sample Hackathon")):
-        result["achievements"].append(item("achievement", src, title="Winner, Sample Hackathon 2023", date="2023"))
+        result["achievements"].append(item("achievement", src, title="Sample Hackathon 2023", result="Winner", date="2023"))
     return result

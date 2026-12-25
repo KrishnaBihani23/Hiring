@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from app.core.db import first_or_none
 from app.core.security import get_current_user_id
 from app.core.supabase_client import get_service_client
-from app.profile_items.categories import CATEGORIES, clean_data
+from app.profile_items.categories import CATEGORIES, clean_data, has_required
 from app.profile_items.schemas import ConfirmAllRequest, ProfileItem, ProfileItemCreate, ProfileItemUpdate, ResolveRequest
 
 router = APIRouter(prefix="/profile-items", tags=["profile-items"])
@@ -38,8 +38,8 @@ def _owned_item(client, item_id: str, user_id: str) -> dict:
 def _validated_data(category_name: str, raw: dict) -> dict:
     category = CATEGORIES[category_name]
     data = clean_data(category, raw)
-    if not data[category.required]:
-        label = category.required.replace("_", " ")
+    if not has_required(category, data):
+        label = " or ".join(name.replace("_", " ") for name in category.presence_fields)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Please fill in the {label}.")
     return data
 

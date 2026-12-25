@@ -11,12 +11,23 @@ class Category:
     name: str  # value stored in profile_items.category
     llm_key: str  # key in the LLM output object
     fields: tuple[str, ...]
-    required: str  # field that must be non-empty for an item to exist
+    required: str  # main field: names the item in messages and titles
     # Fields that identify "the same" item across resumes, so a changed
     # title, degree or date shows up as a difference to review.
     match_keys: tuple[str, ...]
     list_fields: tuple[str, ...] = ()
     long_fields: tuple[str, ...] = ()
+    # An item exists if ANY of these fields is filled (default: `required`).
+    # Education: a "Class XII, 92%" line with no school name is still kept.
+    required_any: tuple[str, ...] = ()
+
+    @property
+    def presence_fields(self) -> tuple[str, ...]:
+        return self.required_any or (self.required,)
+
+
+def has_required(category: Category, data: dict) -> bool:
+    return any(str(data.get(name) or "").strip() for name in category.presence_fields)
 
 
 CATEGORIES: dict[str, Category] = {
@@ -24,7 +35,7 @@ CATEGORIES: dict[str, Category] = {
     for c in (
         Category("education", "education",
                  ("institution", "degree", "field_of_study", "start_date", "end_date", "grade", "location"),
-                 "institution", ("institution",)),
+                 "institution", ("institution",), required_any=("institution", "degree")),
         Category("experience", "experience",
                  ("organization", "title", "location", "start_date", "end_date", "description"),
                  "organization", ("organization",), long_fields=("description",)),
@@ -39,7 +50,7 @@ CATEGORIES: dict[str, Category] = {
                  ("name", "issuer", "date", "credential_id", "url"),
                  "name", ("name",)),
         Category("achievement", "achievements",
-                 ("title", "date", "description"),
+                 ("title", "result", "date", "description"),
                  "title", ("title",), long_fields=("description",)),
     )
 }
@@ -87,8 +98,29 @@ def clean_data(category: Category, raw: dict) -> dict:
     return data
 
 
+_CLASS_10_RE = re.compile(r"\b(?:class|std\.?|standard|grade)\s*(?:x|10)(?:th)?\b|\b10th\b|\bssc\b|\bmatric(?:ulation)?\b|\bsslc\b", re.I)
+_CLASS_12_RE = re.compile(r"\b(?:class|std\.?|standard|grade)\s*(?:xii|12)(?:th)?\b|\b12th\b|\bhsc\b|\bintermediate\b|\bpuc\b|\bhssc\b", re.I)
+
+
+def school_level(text: str) -> str:
+    """'12' for Class XII / 12th / HSC, '10' for Class X / 10th / SSC, else ''."""
+    if _CLASS_12_RE.search(text or ""):
+        return "12"
+    if _CLASS_10_RE.search(text or ""):
+        return "10"
+    return ""
+
+
 def match_key(category: Category, data: dict) -> str:
-    return "|".join(normalize(str(data.get(k) or "")) for k in category.match_keys)
+    key = "|".join(normalize(str(data.get(k) or "")) for k in category.match_keys)
+    if category.name == "education":
+        # Class X and Class XII at the same school are two items; an item with
+        # no school name is identified by its degree.
+        level = school_level(str(data.get("degree") or ""))
+        if not normalize(str(data.get("institution") or "")):
+            return "|" + normalize(str(data.get("degree") or ""))
+        return f"{key}|{level}"
+    return key
 
 
 def content_key(category: Category, data: dict) -> str:
@@ -114,6 +146,22 @@ def same_content(category: Category, a: dict, b: dict) -> bool:
     return True
 
 
+# Guidance shown to the model inside the schema, per (category, field).
+FIELD_HINTS: dict[tuple[str, str], str] = {
+    ("education", "institution"): "School, college or university name. Empty if not written.",
+    ("education", "degree"): "Degree or school level exactly as written, e.g. 'B.Tech', 'Class XII', '10th', 'HSC', 'SSC'.",
+    ("project", "name"): "Project name only.",
+    ("project", "role"): "The person's role on the project ONLY if written, e.g. 'Team lead', 'Backend developer'. "
+                         "Never a programming language, framework, library or tool - those go in technologies.",
+    ("project", "technologies"): "Languages, frameworks, libraries and tools used, one per entry, "
+                                 "e.g. text in brackets or after a dash next to the project name.",
+    ("achievement", "title"): "Name of the event, competition, award or honour, e.g. 'Smart India Hackathon 2023'. "
+                              "Not the placing or result.",
+    ("achievement", "result"): "Placing or result only, e.g. 'Winner', '1st place', 'Runner-up', 'Finalist', 'Rank 3'. Empty if not written.",
+    ("achievement", "description"): "Other details only; do not repeat the title or result.",
+}
+
+
 def llm_output_schema() -> dict:
     """Strict JSON Schema for the LLM output (every property required, no
     extra properties - what OpenAI-style strict structured output expects)."""
@@ -125,6 +173,9 @@ def llm_output_schema() -> dict:
                 item_props[name] = {"type": "array", "items": {"type": "string"}}
             else:
                 item_props[name] = {"type": "string"}
+            hint = FIELD_HINTS.get((category.name, name))
+            if hint:
+                item_props[name]["description"] = hint
         item_props["source_text"] = {"type": "string"}
         properties[category.llm_key] = {
             "type": "array",

@@ -4,6 +4,7 @@ prints what was found. No database or storage is touched.
     cd backend
     .venv\\Scripts\\python.exe -m scripts.try_sample_resumes          # uses the LLM in the root .env
     .venv\\Scripts\\python.exe -m scripts.try_sample_resumes --fake   # uses the test fake, no network
+    .venv\\Scripts\\python.exe -m scripts.try_sample_resumes --only injection_pdf
 
 The samples are fictional (example.com addresses, dummy numbers). Without
 LLM_API_KEY in the root .env the script falls back to the fake and says so.
@@ -27,6 +28,8 @@ from tests.fake_llm import ScriptedLLM, quote_extractor
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--fake", action="store_true", help="use the offline fake LLM")
+    parser.add_argument("--only", action="append", choices=list(sample_files.SAMPLE_RESUMES),
+                        help="run only this sample (repeatable)")
     args = parser.parse_args()
 
     settings = get_settings()
@@ -35,7 +38,7 @@ def main() -> None:
     provider = provider or ScriptedLLM(quote_extractor)
     print(f"Provider: {label}\n")
 
-    for name in sample_files.SAMPLE_RESUMES:
+    for name in args.only or sample_files.SAMPLE_RESUMES:
         filename, data = sample_files.sample_resume_file(name)
         checked = check_upload(data, filename)
         text = extract_text(checked.kind, data, settings.resume_extract_timeout_seconds)

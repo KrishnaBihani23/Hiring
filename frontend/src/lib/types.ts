@@ -82,19 +82,35 @@ export interface JobPreferences {
   salary_period: "yearly" | "monthly";
 }
 
+export type JobCity = "pune" | "bengaluru" | "remote_india";
+export type JobSource = "greenhouse" | "lever" | "ashby" | "schema_org" | "user_pasted";
+
 export interface Job {
   id: string;
-  source: string;
+  source: JobSource | string;
   title: string;
   description: string | null;
   location: string | null;
+  locations: string[];
+  cities: JobCity[];
+  is_remote: boolean;
   employment_type: string | null;
+  experience_level: "fresher" | "internship" | null;
+  experience_evidence: string | null;
+  department: string | null;
   salary: string | null;
   job_url: string | null;
   apply_url: string | null;
   posted_at: string | null;
   company_id: string | null;
+  company_name: string | null;
   owner_user_id: string | null;
+  status: "open" | "closed";
+  first_seen_at: string | null;
+  last_checked_at: string | null;
+  closed_at: string | null;
+  is_saved: boolean;
+  is_mine: boolean;
 }
 
 export interface CompanyContact {

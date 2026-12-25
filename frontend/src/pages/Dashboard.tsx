@@ -9,7 +9,7 @@ export function Dashboard() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    Promise.all([apiFetch<Job[]>("/jobs"), apiFetch<Application[]>("/applications")])
+    Promise.all([apiFetch<Job[]>("/jobs?limit=100"), apiFetch<Application[]>("/applications")])
       .then(([jobsData, applicationsData]) => {
         setJobs(jobsData);
         setApplications(applicationsData);
@@ -28,8 +28,8 @@ export function Dashboard() {
       <h1 className="text-2xl font-semibold text-slate-900">Dashboard</h1>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <div className="rounded-lg border border-slate-200 bg-white p-5">
-          <p className="text-sm text-slate-500">Jobs you can see</p>
-          <p className="mt-1 text-3xl font-semibold text-slate-900">{loading ? "-" : jobs!.length}</p>
+          <p className="text-sm text-slate-500">Open jobs you can see</p>
+          <p className="mt-1 text-3xl font-semibold text-slate-900">{loading ? "-" : `${jobs!.length}${jobs!.length >= 100 ? "+" : ""}`}</p>
         </div>
         <div className="rounded-lg border border-slate-200 bg-white p-5">
           <p className="text-sm text-slate-500">Applications tracked</p>

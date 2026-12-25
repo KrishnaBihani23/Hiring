@@ -1,5 +1,6 @@
 import { Link } from "react-router-dom";
 import { formatDate } from "../../lib/format";
+import { linkedInRecruiterSearchUrl } from "../../lib/linkedin";
 import type { Company, CompanyContact } from "../../lib/types";
 
 function SourceLink({ url }: { url: string }) {
@@ -111,6 +112,10 @@ export function CompanyCard({ company, extraActions }: CompanyCardProps) {
         <Link to={`/jobs?company=${company.id}`} className="text-blue-700 hover:underline">
           {company.open_jobs} open job{company.open_jobs === 1 ? "" : "s"}
         </Link>
+        <a href={linkedInRecruiterSearchUrl(company.name)} target="_blank" rel="noreferrer noopener"
+          className="text-slate-700 hover:underline">
+          Recruiters on LinkedIn
+        </a>
         {extraActions}
       </div>
     </li>

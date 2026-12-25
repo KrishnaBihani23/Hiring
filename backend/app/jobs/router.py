@@ -1,51 +1,144 @@
+"""Jobs: shared jobs collected from public job boards, plus jobs a user
+pasted (private to that user). The service role bypasses RLS, so every query
+here repeats the rule: shared (owner_user_id is null) OR owned by this user."""
+
+import re
+from typing import Literal
 from uuid import UUID
-from fastapi import APIRouter, Depends, HTTPException, status
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
 from app.core.db import first_or_none
 from app.core.security import get_current_user_id
 from app.core.supabase_client import get_service_client
+from app.jobs.classify import classify_experience, classify_location
 from app.jobs.schemas import Job, JobCreate
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
 
+MAX_PASTED_JOBS = 200
+_COLUMNS = ("id,source,title,description,location,locations,cities,is_remote,employment_type,experience_level,"
+            "experience_evidence,department,salary,job_url,apply_url,posted_at,company_id,company_name,owner_user_id,"
+            "status,first_seen_at,last_checked_at,closed_at,created_at")
+
+
+def _visible(query, user_id: str):
+    return query.or_(f"owner_user_id.is.null,owner_user_id.eq.{user_id}")
+
+
+def _saved_ids(client, user_id: str) -> set[str]:
+    rows = client.table("saved_jobs").select("job_id").eq("user_id", user_id).limit(5000).execute().data or []
+    return {r["job_id"] for r in rows}
+
+
+def _decorate(rows: list[dict], user_id: str, saved: set[str]) -> list[dict]:
+    for row in rows:
+        row["is_saved"] = row["id"] in saved
+        row["is_mine"] = row.get("owner_user_id") == user_id
+    return rows
+
 
 @router.get("", response_model=list[Job])
-def list_jobs(user_id: str = Depends(get_current_user_id)) -> list[dict]:
+def list_jobs(
+    q: str | None = Query(None, max_length=100),
+    city: Literal["pune", "bengaluru", "remote_india"] | None = None,
+    experience: Literal["fresher", "internship"] | None = None,
+    source: Literal["greenhouse", "lever", "ashby", "schema_org", "user_pasted"] | None = None,
+    company_id: UUID | None = None,
+    saved: bool = False,
+    status_filter: Literal["open", "closed", "all"] = Query("open", alias="status"),
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0, le=10000),
+    user_id: str = Depends(get_current_user_id),
+) -> list[dict]:
     client = get_service_client()
-    # Service role bypasses RLS: replicate the policy here - shared jobs
-    # (owner_user_id is null) plus jobs this user pasted themselves.
-    result = (
-        client.table("jobs")
-        .select("*")
-        .or_(f"owner_user_id.is.null,owner_user_id.eq.{user_id}")
-        .order("posted_at", desc=True)
-        .execute()
-    )
-    return result.data or []
+    saved_ids = _saved_ids(client, user_id)
+    query = _visible(client.table("jobs").select(_COLUMNS), user_id)
+    if status_filter != "all":
+        query = query.eq("status", status_filter)
+    if q:
+        cleaned = re.sub(r"[^\w\s#+-]", " ", q).strip()
+        for term in [t for t in cleaned.split() if t][:5]:
+            query = query.or_(f"title.ilike.*{term}*,company_name.ilike.*{term}*,department.ilike.*{term}*")
+    if city:
+        query = query.contains("cities", [city])
+    if experience:
+        query = query.eq("experience_level", experience)
+    if source:
+        query = query.eq("source", source)
+    if company_id:
+        query = query.eq("company_id", str(company_id))
+    if saved:
+        if not saved_ids:
+            return []
+        query = query.in_("id", sorted(saved_ids)[:500])
+    rows = query.order("posted_at", desc=True, nullsfirst=False).order("first_seen_at", desc=True) \
+        .range(offset, offset + limit - 1).execute().data or []
+    return _decorate(rows, user_id, saved_ids)
 
 
 @router.get("/{job_id}", response_model=Job)
 def get_job(job_id: UUID, user_id: str = Depends(get_current_user_id)) -> dict:
-    job_id = str(job_id)
     client = get_service_client()
-    row = first_or_none(
-        client.table("jobs")
-        .select("*")
-        .eq("id", job_id)
-        .or_(f"owner_user_id.is.null,owner_user_id.eq.{user_id}")
-    )
+    row = first_or_none(_visible(client.table("jobs").select(_COLUMNS).eq("id", str(job_id)), user_id))
     if not row:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found")
-    return row
+    return _decorate([row], user_id, _saved_ids(client, user_id))[0]
 
 
 @router.post("", response_model=Job, status_code=status.HTTP_201_CREATED)
 def create_job(payload: JobCreate, user_id: str = Depends(get_current_user_id)) -> dict:
+    """Saves a pasted job for this user only. The link is never fetched."""
     client = get_service_client()
-    data = payload.model_dump()
-    data["source"] = "user_pasted"
-    data["owner_user_id"] = user_id
-    result = client.table("jobs").insert(data).execute()
-    if not result.data:
+    count = client.table("jobs").select("id", count="exact").eq("owner_user_id", user_id).execute().count or 0
+    if count >= MAX_PASTED_JOBS:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="You have saved the maximum number of pasted jobs.")
+    placement = classify_location([payload.location or ""])
+    level, evidence = classify_experience(payload.title, payload.description)
+    row = {
+        "source": "user_pasted",
+        "owner_user_id": user_id,
+        "title": payload.title,
+        "company_name": payload.company_name,
+        "location": payload.location,
+        "locations": [payload.location] if payload.location else [],
+        "cities": placement.cities,
+        "is_remote": placement.is_remote,
+        "description": payload.description,
+        "job_url": payload.job_url,
+        "apply_url": payload.job_url,
+        "experience_level": level,
+        "experience_evidence": evidence,
+        "status": "open",
+    }
+    created = client.table("jobs").insert(row).execute().data
+    if not created:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Could not save job")
-    return result.data[0]
+    return _decorate(created, user_id, set())[0]
+
+
+@router.delete("/{job_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_job(job_id: UUID, user_id: str = Depends(get_current_user_id)) -> Response:
+    """Only jobs the user pasted can be deleted."""
+    client = get_service_client()
+    deleted = client.table("jobs").delete().eq("id", str(job_id)).eq("owner_user_id", user_id).execute().data
+    if not deleted:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/{job_id}/save", status_code=status.HTTP_204_NO_CONTENT)
+def save_job(job_id: UUID, user_id: str = Depends(get_current_user_id)) -> Response:
+    client = get_service_client()
+    if not first_or_none(_visible(client.table("jobs").select("id").eq("id", str(job_id)), user_id)):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found")
+    client.table("saved_jobs").upsert({"user_id": user_id, "job_id": str(job_id)}, on_conflict="user_id,job_id",
+                                      ignore_duplicates=True).execute()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.delete("/{job_id}/save", status_code=status.HTTP_204_NO_CONTENT)
+def unsave_job(job_id: UUID, user_id: str = Depends(get_current_user_id)) -> Response:
+    client = get_service_client()
+    client.table("saved_jobs").delete().eq("user_id", user_id).eq("job_id", str(job_id)).execute()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

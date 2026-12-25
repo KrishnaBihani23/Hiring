@@ -1,0 +1,76 @@
+[
+ {
+  "id": "a1b2c3d4-0001",
+  "text": "Embedded Firmware Intern",
+  "hostedUrl": "https://jobs.lever.co/quietgearssample/a1b2c3d4-0001",
+  "applyUrl": "https://jobs.lever.co/quietgearssample/a1b2c3d4-0001/apply",
+  "createdAt": 1764566400000,
+  "categories": {
+   "location": "Hinjewadi, Pune",
+   "commitment": "Internship",
+   "team": "Firmware",
+   "allLocations": [
+    "Hinjewadi, Pune"
+   ]
+  },
+  "workplaceType": "on-site",
+  "country": "IN",
+  "descriptionPlain": "Learn embedded C on real motion controllers.",
+  "lists": [
+   {
+    "text": "You will",
+    "content": "<li>Write firmware</li><li>Test on hardware</li>"
+   }
+  ],
+  "additionalPlain": ""
+ },
+ {
+  "id": "a1b2c3d4-0002",
+  "text": "QA Engineer",
+  "hostedUrl": "https://jobs.lever.co/quietgearssample/a1b2c3d4-0002",
+  "applyUrl": "https://jobs.lever.co/quietgearssample/a1b2c3d4-0002/apply",
+  "createdAt": 1764652800000,
+  "categories": {
+   "location": "Bangalore",
+   "commitment": "Full-time",
+   "team": "Quality"
+  },
+  "workplaceType": "on-site",
+  "country": "IN",
+  "descriptionPlain": "2-4 years of experience in test automation.",
+  "lists": [],
+  "additionalPlain": ""
+ },
+ {
+  "id": "a1b2c3d4-0003",
+  "text": "Support Engineer",
+  "hostedUrl": "https://jobs.lever.co/quietgearssample/a1b2c3d4-0003",
+  "applyUrl": "https://jobs.lever.co/quietgearssample/a1b2c3d4-0003/apply",
+  "createdAt": 1764739200000,
+  "categories": {
+   "location": "Remote",
+   "commitment": "Full-time"
+  },
+  "workplaceType": "remote",
+  "country": "IN",
+  "descriptionPlain": "Entry-level role supporting our customers.",
+  "lists": [],
+  "additionalPlain": ""
+ },
+ {
+  "id": "a1b2c3d4-0004",
+  "text": "Sales Manager",
+  "hostedUrl": "https://jobs.lever.co/quietgearssample/a1b2c3d4-0004",
+  "applyUrl": "https://jobs.lever.co/quietgearssample/a1b2c3d4-0004/apply",
+  "createdAt": 1764739200000,
+  "categories": {
+   "location": "London",
+   "commitment": "Full-time"
+  },
+  "workplaceType": "on-site",
+  "country": "GB",
+  "descriptionPlain": "Lead UK sales.",
+  "lists": [],
+  "additionalPlain": ""
+ }
+]

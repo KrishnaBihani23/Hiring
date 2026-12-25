@@ -15,7 +15,9 @@ from app.core.middleware import RequestContextMiddleware
 from app.discovery.router import router as discovery_router
 from app.discovery.worker import DiscoveryWorker
 from app.documents.router import router as documents_router
+from app.jobs.collector import register_boards_from_site
 from app.jobs.router import router as jobs_router
+from app.jobs.tasks import BoardSearchTask, refresh_task
 from app.matching.router import router as matching_router
 from app.profile_items.router import router as profile_items_router
 from app.profiles.router import router as profiles_router
@@ -41,7 +43,8 @@ async def lifespan(_app: FastAPI):
             logging.getLogger("app").warning("resume_worker_not_started_supabase_not_configured")
     if settings.discovery_worker_enabled:
         if supabase_ready:
-            workers.append(DiscoveryWorker(settings))
+            workers.append(DiscoveryWorker(settings, on_saved=register_boards_from_site,
+                                           extra_tasks=[refresh_task, BoardSearchTask()]))
         else:
             logging.getLogger("app").warning("discovery_worker_not_started_supabase_not_configured")
     for worker in workers:

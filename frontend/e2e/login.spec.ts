@@ -79,17 +79,17 @@ test("correct login, page refresh keeps the session, logout ends it", async ({ p
   // Lands on the page that was asked for, and the backend accepted the token.
   await expect(page.getByRole("button", { name: "Sign out" }).first()).toBeVisible();
   await expect(page).toHaveURL(/\/profile$/);
-  await expect(page.getByRole("heading", { name: "Profile" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Profile", level: 1 })).toBeVisible();
   await page.waitForLoadState("networkidle");
   await expect(page.getByText(/Could not load|API error|Something went wrong/)).toHaveCount(0);
 
   await page.goto("/");
   await page.waitForLoadState("networkidle");
   await expect(page.getByText(/Could not load|API error|Something went wrong/)).toHaveCount(0);
-  await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Dashboard", level: 1 })).toBeVisible();
 
   await page.reload();
-  await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Dashboard", level: 1 })).toBeVisible();
   await expect(page.getByRole("button", { name: "Sign in" })).toHaveCount(0);
 
   await page.getByRole("button", { name: "Sign out" }).first().click();

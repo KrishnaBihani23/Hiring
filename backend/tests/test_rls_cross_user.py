@@ -201,7 +201,8 @@ def shared_job():
     """A shared (owner-less) job, visible to every logged-in user."""
     job = _service_insert(
         "jobs",
-        {"source": "test-suite", "external_id": str(uuid.uuid4()), "title": "Shared Test Job"},
+        # Shared jobs must come from a job board (0013: jobs_shared_from_board).
+        {"source": "greenhouse", "external_id": f"test-suite:{uuid.uuid4()}", "title": "Shared Test Job"},
     )
     yield job
     _service_delete("jobs", job["id"])

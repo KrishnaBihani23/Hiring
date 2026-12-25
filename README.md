@@ -287,6 +287,57 @@ company fact comes from the company's own website. It collects no
 person-level data apart from a hiring contact's name that the company
 itself publishes. Re-check the terms before going commercial.
 
+## Jobs
+
+Code lives in `backend/app/jobs`.
+
+- **Sources**: only the official public job APIs (no login, no key):
+  Greenhouse (`boards-api.greenhouse.io/v1/boards/{token}/jobs`), Lever
+  (`api.lever.co/v0/postings/{site}`), Ashby
+  (`api.ashbyhq.com/posting-api/job-board/{name}`). For other careers
+  pages, the app reads only schema.org `JobPosting` data on the page, and
+  only when robots.txt allows it. If robots.txt or a login stops that, the
+  Companies page shows the careers link instead.
+- **Boards are found automatically**: from links and embeds on discovered
+  companies' own websites, and from web search limited to the board
+  domains ("software engineer Pune" and similar). Each board search runs
+  at most weekly and counts towards the daily search limit.
+- **One common format** (`jobs` table): title, company, description,
+  locations, `cities` (`pune`, `bengaluru`, `remote_india`), remote, type,
+  department, original job and apply links, posted / first seen / last
+  checked / closed dates. Only Pune, Bengaluru and remote jobs open to
+  India are kept. Remote counts as open to India when it names India or
+  Asia/APAC, says worldwide, or the company has a confirmed Indian office.
+  "Remote - US" and "Anywhere in Ireland" are dropped.
+- **Fresher / internship** is set only when the title or text says so
+  (intern, fresher, entry level, graduate trainee, 0–2 years, no
+  experience required…). Never for senior titles or when 2+ years are
+  required. The matching text is saved and shown as evidence.
+- **Duplicates**: one row per posting (`source` + id). The same company,
+  title and cities from a second board is skipped.
+- **Refresh**: each board daily. A job is closed only after a
+  **successful** fetch of its board no longer lists it. Failed fetches
+  (errors, timeouts, bad JSON, 404) change no job and are retried after
+  1 h, 6 h, then daily. A board is dropped only after 3 "not found" in a
+  row, or when robots.txt or a login blocks it.
+- **Pasted jobs**: users can paste a description and link. These rows are
+  private to that user (RLS + API), and the server never opens the link
+  (LinkedIn or otherwise).
+- **LinkedIn**: the app only builds links to LinkedIn job search (role,
+  location, fresher/internship, remote, past week) and to a people search
+  for a company's recruiters. It never fetches, scrapes or automates
+  LinkedIn.
+- **Saved jobs** (`saved_jobs`, RLS own): a user can save only jobs they
+  can see, and Postgres enforces this too.
+
+Collect now instead of waiting for the worker:
+
+```bash
+cd backend
+.venv\Scripts\python.exe -m scripts.collect_jobs              # web search for boards (if TAVILY_API_KEY) + refresh all
+.venv\Scripts\python.exe -m scripts.collect_jobs --no-search  # refresh known boards only
+```
+
 ## Testing
 
 Everything runs against **local** Supabase only (`conftest.py` and
@@ -321,8 +372,16 @@ npm run test:e2e        # Playwright: own fake LLM (8099), backend (8020) and Vi
   reading fixture sites in `tests/fixtures/web`, malicious page text, Tavily
   client failures).
 - Browser (`frontend/e2e`): login, wrong password vs unknown email, refresh,
-  logout, private page without login, the full Profile page flow, and the
-  Companies page (contacts with sources, filters, "size not confirmed").
+  logout, private page without login, the full Profile page flow, the
+  Companies page (contacts with sources, filters, "size not confirmed") and
+  the Jobs page (search, filters, details, apply link, save, LinkedIn
+  links, private pasted job).
+- Jobs: `test_jobs` (no services: Greenhouse/Lever/Ashby/schema.org
+  parsing from `tests/fixtures/ats`, API failures, robots.txt, city and
+  remote-India rules, fresher/internship evidence) and `test_jobs_local`
+  (saving, duplicates, closing only after a successful fetch, failed
+  fetches, gone/blocked boards, daily refresh, finding boards, Jobs API,
+  saved jobs, private pasted jobs never fetched, RLS).
 
 ## Security notes
 

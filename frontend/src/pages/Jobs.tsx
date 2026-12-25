@@ -1,122 +1,193 @@
 import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { apiFetch } from "../lib/api";
-import type { Job } from "../lib/types";
+import { linkedInJobSearchUrl } from "../lib/linkedin";
+import type { Company, Job, JobCity } from "../lib/types";
 import { EmptyState } from "../components/EmptyState";
+import { JobCard } from "../components/jobs/JobCard";
+import { PasteJobForm } from "../components/jobs/PasteJobForm";
+
+const PAGE = 50;
+const select = "mt-1 w-full rounded-md border border-slate-300 px-2 py-1.5 text-sm";
 
 export function Jobs() {
+  const [params, setParams] = useSearchParams();
+  const companyId = params.get("company") ?? "";
+  const [q, setQ] = useState("");
+  const [city, setCity] = useState<JobCity | "">("");
+  const [experience, setExperience] = useState<"" | "fresher" | "internship">("");
+  const [source, setSource] = useState("");
+  const [savedOnly, setSavedOnly] = useState(false);
+  const [showClosed, setShowClosed] = useState(false);
   const [jobs, setJobs] = useState<Job[] | null>(null);
+  const [hasMore, setHasMore] = useState(false);
+  const [company, setCompany] = useState<Company | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
-  const [title, setTitle] = useState("");
-  const [description, setDescription] = useState("");
-  const [jobUrl, setJobUrl] = useState("");
-  const [submitting, setSubmitting] = useState(false);
+  const [reload, setReload] = useState(0);
 
-  function loadJobs() {
-    apiFetch<Job[]>("/jobs")
-      .then(setJobs)
-      .catch((err: Error) => setError(err.message));
-  }
-
-  useEffect(loadJobs, []);
-
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    setSubmitting(true);
-    try {
-      await apiFetch<Job>("/jobs", {
-        method: "POST",
-        body: JSON.stringify({ title, description: description || null, job_url: jobUrl || null }),
-      });
-      setTitle("");
-      setDescription("");
-      setJobUrl("");
-      setShowForm(false);
-      loadJobs();
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setSubmitting(false);
+  useEffect(() => {
+    if (!companyId) {
+      setCompany(null);
+      return;
     }
+    apiFetch<Company>(`/companies/${companyId}`).then(setCompany).catch(() => setCompany(null));
+  }, [companyId]);
+
+  function query(offset: number): string {
+    const search = new URLSearchParams({ limit: String(PAGE), offset: String(offset) });
+    if (q.trim()) search.set("q", q.trim());
+    if (city) search.set("city", city);
+    if (experience) search.set("experience", experience);
+    if (source) search.set("source", source);
+    if (companyId) search.set("company_id", companyId);
+    if (savedOnly) search.set("saved", "true");
+    if (showClosed) search.set("status", "all");
+    return `/jobs?${search.toString()}`;
   }
 
-  if (error) {
-    return <p className="text-sm text-red-600">Could not load jobs: {error}</p>;
+  useEffect(() => {
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      apiFetch<Job[]>(query(0))
+        .then((list) => {
+          if (cancelled) return;
+          setJobs(list);
+          setHasMore(list.length === PAGE);
+          setError(null);
+        })
+        .catch((err: Error) => !cancelled && setError(err.message));
+    }, 250);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [q, city, experience, source, savedOnly, showClosed, companyId, reload]);
+
+  async function loadMore() {
+    const more = await apiFetch<Job[]>(query(jobs?.length ?? 0));
+    setJobs((list) => [...(list ?? []), ...more]);
+    setHasMore(more.length === PAGE);
   }
+
+  async function toggleSave(job: Job) {
+    await apiFetch(`/jobs/${job.id}/save`, { method: job.is_saved ? "DELETE" : "POST" });
+    setJobs((list) => (list ?? []).map((j) => (j.id === job.id ? { ...j, is_saved: !j.is_saved } : j)));
+  }
+
+  async function remove(job: Job) {
+    if (!window.confirm(`Delete "${job.title}"? This removes the job you pasted.`)) return;
+    await apiFetch(`/jobs/${job.id}`, { method: "DELETE" });
+    setJobs((list) => (list ?? []).filter((j) => j.id !== job.id));
+  }
+
+  const linkedInUrl = linkedInJobSearchUrl({ role: q, city, experience });
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-semibold text-slate-900">Jobs</h1>
-        <button
-          onClick={() => setShowForm((v) => !v)}
-          className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
-        >
-          {showForm ? "Cancel" : "Paste a job"}
-        </button>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h1 className="text-2xl font-semibold text-slate-900">Jobs</h1>
+          <p className="text-sm text-slate-600">
+            From companies' official job boards and careers pages, in Pune, Bengaluru and remote roles open to India.
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <a href={linkedInUrl} target="_blank" rel="noreferrer noopener"
+            className="rounded-md border border-slate-300 px-4 py-2 text-sm text-slate-800 hover:bg-slate-50">
+            Search LinkedIn jobs
+          </a>
+          <button type="button" onClick={() => setShowForm((v) => !v)}
+            className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800">
+            {showForm ? "Close" : "Paste a job"}
+          </button>
+        </div>
       </div>
 
       {showForm && (
-        <form onSubmit={handleSubmit} className="space-y-3 rounded-lg border border-slate-200 bg-white p-4">
-          <input
-            required
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            placeholder="Job title"
-            className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
-          />
-          <textarea
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            placeholder="Job description (optional)"
-            rows={4}
-            className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
-          />
-          <input
-            value={jobUrl}
-            onChange={(e) => setJobUrl(e.target.value)}
-            placeholder="Job link (optional)"
-            className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
-          />
-          <button
-            type="submit"
-            disabled={submitting}
-            className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
-          >
-            {submitting ? "Saving..." : "Save job"}
-          </button>
-        </form>
+        <PasteJobForm
+          onCancel={() => setShowForm(false)}
+          onSaved={() => {
+            setShowForm(false);
+            setSource("user_pasted");
+            setReload((n) => n + 1);
+          }}
+        />
       )}
+
+      {companyId && (
+        <p className="text-sm text-slate-700">
+          Showing jobs at <strong>{company?.name ?? "this company"}</strong>{" "}
+          <button type="button" className="text-blue-700 hover:underline" onClick={() => setParams({})}>Show all companies</button>
+        </p>
+      )}
+
+      <form className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6" onSubmit={(e) => e.preventDefault()} aria-label="Filter jobs">
+        <label className="text-xs font-medium text-slate-600 sm:col-span-2">
+          Search
+          <input className={select} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Role, skill or company" />
+        </label>
+        <label className="text-xs font-medium text-slate-600">
+          City
+          <select className={select} value={city} onChange={(e) => setCity(e.target.value as JobCity | "")}>
+            <option value="">All</option>
+            <option value="pune">Pune</option>
+            <option value="bengaluru">Bengaluru</option>
+            <option value="remote_india">Remote (India)</option>
+          </select>
+        </label>
+        <label className="text-xs font-medium text-slate-600">
+          Experience
+          <select className={select} value={experience} onChange={(e) => setExperience(e.target.value as "" | "fresher" | "internship")}>
+            <option value="">Any</option>
+            <option value="fresher">Fresher</option>
+            <option value="internship">Internship</option>
+          </select>
+        </label>
+        <label className="text-xs font-medium text-slate-600">
+          Source
+          <select className={select} value={source} onChange={(e) => setSource(e.target.value)}>
+            <option value="">All</option>
+            <option value="greenhouse">Greenhouse</option>
+            <option value="lever">Lever</option>
+            <option value="ashby">Ashby</option>
+            <option value="schema_org">Company website</option>
+            <option value="user_pasted">Pasted by me</option>
+          </select>
+        </label>
+        <div className="flex flex-col justify-end gap-1 pb-1 text-sm text-slate-700">
+          <label className="flex items-center gap-2">
+            <input type="checkbox" checked={savedOnly} onChange={(e) => setSavedOnly(e.target.checked)} /> Saved only
+          </label>
+          <label className="flex items-center gap-2">
+            <input type="checkbox" checked={showClosed} onChange={(e) => setShowClosed(e.target.checked)} /> Include closed
+          </label>
+        </div>
+      </form>
+
+      {error && <p role="alert" className="text-sm text-red-600">Could not load jobs: {error}</p>}
 
       {jobs === null ? (
         <p className="text-sm text-slate-500">Loading...</p>
       ) : jobs.length === 0 ? (
         <EmptyState
-          title="No jobs yet"
-          description="Shared job listings will show up here once they're added, or paste one yourself above."
+          title="No jobs match"
+          description="Try other filters, search LinkedIn with the button above, or paste a job you found."
         />
       ) : (
-        <ul className="space-y-3">
-          {jobs.map((job) => (
-            <li key={job.id} className="rounded-lg border border-slate-200 bg-white p-4">
-              <p className="font-medium text-slate-900">{job.title}</p>
-              {job.location && <p className="text-sm text-slate-500">{job.location}</p>}
-              {job.description && (
-                <p className="mt-2 line-clamp-2 text-sm text-slate-600">{job.description}</p>
-              )}
-              {job.job_url && (
-                <a
-                  href={job.job_url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="mt-2 inline-block text-sm text-blue-600 hover:underline"
-                >
-                  View posting
-                </a>
-              )}
-            </li>
-          ))}
-        </ul>
+        <>
+          <ul className="space-y-3">
+            {jobs.map((job) => (
+              <JobCard key={job.id} job={job} onToggleSave={toggleSave} onDelete={remove} />
+            ))}
+          </ul>
+          {hasMore && (
+            <button type="button" onClick={() => void loadMore()} className="rounded-md border border-slate-300 px-4 py-2 text-sm">
+              Load more
+            </button>
+          )}
+        </>
       )}
     </div>
   );

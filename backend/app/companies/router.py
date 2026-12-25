@@ -28,7 +28,7 @@ def count_open_jobs(client, company_ids: list[str]) -> dict[str, int]:
     counts: dict[str, int] = dict.fromkeys(company_ids, 0)
     for chunk in _chunks(company_ids):
         rows = client.table("jobs").select("company_id").in_("company_id", chunk) \
-            .is_("owner_user_id", "null").execute().data or []
+            .is_("owner_user_id", "null").eq("status", "open").execute().data or []
         for row in rows:
             counts[row["company_id"]] += 1
     return counts

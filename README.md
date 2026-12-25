@@ -234,9 +234,17 @@ contacts. Code lives in `backend/app/discovery`, `app/web` and `app/search`.
    Private, internal and special addresses are blocked before every
    request, on every redirect, and again when connecting (against DNS
    changes). Environment proxies are ignored.
-3. **By code**: the company name, a **Pune office** (an address on the site
-   naming Pune or a Pune area with a 411xxx/412xxx PIN code or address
-   words; companies without one are not listed), the area, emails, phones,
+3. **Is it an employer with a Pune office?** The **Pune office** must be an
+   address the company publishes: the line naming Pune has to read like an
+   address field, not prose, and must carry a 411xxx/412xxx PIN code or a
+   street number. A sentence such as "graduates move to Pune for work", or a
+   list of places a firm can register an office for you, is not proof.
+   A site whose own title, description or text says it is a business
+   directory, company database, job portal, property marketplace, city guide
+   or news site is rejected (`directory_or_portal`), as is lodging such as a
+   PG or hostel (`not_an_employer`). These rejections skip the AI step.
+4. **By code**: the company name (search-engine page titles such as
+   "Top software company in Pune" are not used as a name), emails, phones,
    contact form, careers page, job-board links, and the size only when the
    site states a number of employees ("size not confirmed" otherwise).
    Emails are kept only on the company's own domain and only for
@@ -245,10 +253,10 @@ contacts. Code lives in `backend/app/discovery`, `app/web` and `app/search`.
    guessed. A person's name is kept only when the careers or contact page
    lists them for hiring next to a hiring address. Every contact has its
    `source_url` and `last_verified_at`.
-4. **AI**: only industry, size (with a quote that code checks against the
+5. **AI**: only industry, size (with a quote that code checks against the
    site) and a short description. Website text is passed as delimited data,
    AI-directed sentences are removed first, and the output is checked.
-5. **Background**: runs are claimed from the database (`discovery_runs`:
+6. **Background**: runs are claimed from the database (`discovery_runs`:
    queued → running → completed / failed, with retry; runs stuck after a
    restart are picked up again). Companies are rechecked weekly. Contacts
    then mirror the site, and a site that fails 3 rechecks in a row is
@@ -370,12 +378,15 @@ npm run test:e2e        # Playwright: own fake LLM (8099), backend (8020) and Vi
 - No services needed, discovery: `test_discovery` (blocked IPs, redirects,
   DNS rebinding, robots.txt, rate/size/time limits, CAPTCHA/login pages,
   reading fixture sites in `tests/fixtures/web`, malicious page text, Tavily
-  client failures).
+  client failures, and telling real employers apart from directories, job
+  portals, property marketplaces, city guides and lodging).
 - Browser (`frontend/e2e`): login, wrong password vs unknown email, refresh,
   logout, private page without login, the full Profile page flow, the
   Companies page (contacts with sources, filters, "size not confirmed") and
   the Jobs page (search, filters, details, apply link, save, LinkedIn
-  links, private pasted job).
+  links, private pasted job). `mobile.spec.ts` loads Companies, Jobs and
+  Profile at 375px with deliberately long names, emails and URLs and fails
+  if anything is wider than the screen.
 - Jobs: `test_jobs` (no services: Greenhouse/Lever/Ashby/schema.org
   parsing from `tests/fixtures/ats`, API failures, robots.txt, city and
   remote-India rules, fresher/internship evidence) and `test_jobs_local`

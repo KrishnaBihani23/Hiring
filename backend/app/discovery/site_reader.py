@@ -30,11 +30,54 @@ _CAREERS_RE = re.compile(r"careers?|jobs?|join[-_ ]?(?:us|our[-_ ]?team)|work[-_
 _SKIP_LINK_RE = re.compile(r"\.(?:pdf|jpe?g|png|gif|svg|webp|zip|docx?|xlsx?|pptx?|mp4|mp3)(?:$|\?)|/wp-content/|/feed/?$|/tag/|/category/|/blog/|/news/", re.I)
 
 _PUNE_RE = re.compile(r"\bpune\b|\bpimpri\b|\bchinchwad\b|\bhinj[ae]wadi\b", re.I)
+_PUNE_CITY_RE = re.compile(r"\bpune\b", re.I)
 _PIN_RE = re.compile(r"\b41[12]\s?\d{3}\b")
 _ADDRESS_WORD_RE = re.compile(
     r"\b(?:office|address|floor|road|rd\.?|building|bldg|tower|plaza|phase|plot|sector|lane|chowk|survey|"
     r"s\.\s?no|wing|level|business\s+bay|it\s+park|tech\s+park|park|society|opp\.?|near|maharashtra|"
     r"headquarter(?:s|ed)?|hq|located)\b",
+    re.I,
+)
+# An address names its city in a short field of its own ("..., Pune, 411045").
+# Prose that merely mentions Pune ("graduates moved to Pune to find work") is
+# not proof of an office, so the field holding "Pune" must look like one.
+_PUNE_FIELD_MAX = 40
+_PROSE_RE = re.compile(
+    r"\b(?:we|our|us|you|your|they|their|is|are|was|were|be|been|has|have|had|do|does|did|will|would|"
+    r"should|can|could|may|from|to|for|with|who|which|that|this|these|those|than|then|when|while|"
+    r"because|after|before|about|also|more|most|many|every|find|work|jobs?|hiring|graduates?|"
+    r"students?|companies|clients?|cities)\b",
+    re.I,
+)
+_MULTI_SENTENCE_RE = re.compile(r"[.!?]\s+[A-Z]")
+
+# Business directories, job portals and listing marketplaces are not employers.
+_DIRECTORY_RE = re.compile(
+    r"\b(?:b2b\s+(?:business\s+)?database|business\s+databases?|compan(?:y|ies)\s+databases?|"
+    r"(?:business|company|companies)\s+director(?:y|ies)|yellow\s+pages|"
+    r"verified\s+(?:business|company)\s+(?:data|contacts?|records?|information)|"
+    r"list\s+of\s+(?:top\s+)?\d*\s*companies|compan(?:y|ies)\s+lists?|startup\s+(?:map|directory)|"
+    r"leads?\s+database|job\s+portal|resume\s+database|job\s+board|"
+    r"find\s+(?:tech\s+)?jobs|research\s+companies|online\s+community\s+for|"
+    # Property marketplaces.
+    r"(?:buy|rent)\s+(?:a\s+)?(?:propert(?:y|ies)|flats?|office\s+space)|propert(?:y|ies)\s+in\s+\w+|"
+    r"rera[\s-]*verified|zero\s+brokerage|office\s+space\s+for\s+rent|new\s+projects\s+in|"
+    r"flats?\s+for\s+sale)\b",
+    re.I,
+)
+# Lodging, city guides, news sites: a Pune address, but not a place that hires.
+_NOT_EMPLOYER_RE = re.compile(
+    r"\b(?:paying\s+guest|pg\s+(?:in|accommodation|rooms?|for\s+(?:boys|girls))|hostel|co-?living|"
+    r"(?:single|double|triple)\s+sharing|"
+    r"local\s+guide\s+to|places\s+to\s+visit|street\s+food|things\s+to\s+do\s+in|"
+    r"top\s+news|latest\s+news|breaking\s+news|news\s+portal|entertainment)\b",
+    re.I,
+)
+# Search-engine page titles ("Top software company in Pune") are not names.
+_MARKETING_TITLE_RE = re.compile(
+    r"\b(?:top|best|leading|cheap|affordable|no\.?\s*1|#1)\b|"
+    r"\b(?:compan(?:y|ies)|services?|developers?|agency|solutions?|firm)\s+in\b|"
+    r"\bin\s+(?:pune|india|mumbai|bengaluru|bangalore|delhi|jaipur)\b",
     re.I,
 )
 
@@ -110,12 +153,13 @@ class SiteReport:
     size_evidence: str | None = None
     size_source_url: str | None = None
     meta_description: str = ""
+    not_a_company_reason: str | None = None
     text_for_ai: str = ""
     pages: dict[str, Page] = field(default_factory=dict)  # url -> parsed page (not stored)
 
     @property
     def pune_confirmed(self) -> bool:
-        return bool(self.pune_evidence_text)
+        return bool(self.pune_evidence_text) and self.not_a_company_reason is None
 
 
 # ------------------------------------------------------------------ helpers
@@ -155,11 +199,11 @@ def _company_name(home: Page, domain: str) -> str:
     for node in iter_json_ld(home):
         if json_ld_types(node) & {"organization", "corporation", "localbusiness", "professionalservice", "softwarecompany"}:
             name = node.get("name")
-            if isinstance(name, str) and 1 < len(name.strip()) <= 80:
+            if isinstance(name, str) and 1 < len(name.strip()) <= 80 and not _MARKETING_TITLE_RE.search(name):
                 return name.strip()
     for key in ("og:site_name", "application-name"):
         value = home.meta.get(key, "").strip()
-        if 1 < len(value) <= 80 and value.lower() not in _GENERIC_TITLES:
+        if 1 < len(value) <= 80 and value.lower() not in _GENERIC_TITLES and not _MARKETING_TITLE_RE.search(value):
             return value
     parts = [p.strip() for p in re.split(r"\s+[|\u2013\u2014:-]\s+", home.title or "") if p.strip()]
     candidates = [p for p in parts if p.lower() not in _GENERIC_TITLES and 1 < len(p) <= 60]
@@ -169,7 +213,10 @@ def _company_name(home: Page, domain: str) -> str:
         for part in candidates:
             if label and label in re.sub(r"[^a-z0-9]", "", part.lower()):
                 return part
-        return min(candidates, key=len)
+        # Otherwise ignore search-engine phrasing: the domain is a better name.
+        plain = [p for p in candidates if not _MARKETING_TITLE_RE.search(p)]
+        if plain:
+            return min(plain, key=len)
     return domain.split(".")[0].replace("-", " ").title()
 
 
@@ -181,6 +228,43 @@ def _area_from(text: str) -> str | None:
         if match and (best is None or match.start() < best[0]):
             best = (match.start(), area)
     return best[1] if best else None
+
+
+def _is_address_field(line: str) -> bool:
+    """True when the comma-separated field naming Pune reads like an address
+    field rather than a sentence that happens to mention the city."""
+    match = _PUNE_RE.search(line)
+    if not match:
+        return False
+    # Proof of a Pune office must name the city or carry a Pune PIN code.
+    # An area name alone ("Hinjewadi Phase 1 - IT Hub", in a list of places a
+    # firm can register an office for you) is not an address.
+    if not _PUNE_CITY_RE.search(line) and not _PIN_RE.search(line):
+        return False
+    start = line.rfind(",", 0, match.start()) + 1
+    end = line.find(",", match.end())
+    field = line[start: end if end != -1 else len(line)].strip()
+    if len(field) > _PUNE_FIELD_MAX or _PROSE_RE.search(field):
+        return False
+    if _PIN_RE.search(line):
+        return True
+    # No PIN code: a real address still carries a number (plot, floor, unit).
+    # "Pune Hinjewadi - IT & Software Park" in a list of places is not one.
+    return bool(re.search(r"\d", line)) and not _MULTI_SENTENCE_RE.search(line)
+
+
+def directory_or_not_employer(page: Page) -> str | None:
+    """'directory_or_portal' / 'not_an_employer' when the site's own title,
+    description or text says so, else None."""
+    headline = " ".join([page.title, page.meta.get("description", ""),
+                         page.meta.get("og:description", ""), page.meta.get("og:title", "")])
+    body = "\n".join(page.lines[:120])
+    for reason, pattern in (("directory_or_portal", _DIRECTORY_RE), ("not_an_employer", _NOT_EMPLOYER_RE)):
+        if pattern.search(headline):
+            return reason
+        if len({m.group(0).lower() for m in pattern.finditer(body)}) >= 2:
+            return reason
+    return None
 
 
 def find_pune_evidence(page: Page) -> tuple[str, str | None] | None:
@@ -198,6 +282,8 @@ def find_pune_evidence(page: Page) -> tuple[str, str | None] | None:
     lines = page.lines
     for i, line in enumerate(lines):
         if not _PUNE_RE.search(line) or len(line) > 600:
+            continue
+        if not _is_address_field(line):
             continue
         window = " ".join(lines[max(0, i - 2): i + 3])
         if _PIN_RE.search(line) or _ADDRESS_WORD_RE.search(line) or (_PIN_RE.search(window) and _ADDRESS_WORD_RE.search(window)):
@@ -295,6 +381,7 @@ def _extract(report: SiteReport, home: Page) -> None:
     domain = report.domain
     report.name = _company_name(home, domain)
     report.meta_description = home.meta.get("description") or home.meta.get("og:description") or ""
+    report.not_a_company_reason = directory_or_not_employer(home)
     pages = list(report.pages.items())
     kinds = {url: _page_kind(url, home.url) for url, _ in pages}
     # Contact pages first: that is where an office address is published.

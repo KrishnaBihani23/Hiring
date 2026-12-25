@@ -14,11 +14,19 @@ from app.discovery.ai_profile import SYSTEM_PROMPT as COMPANY_PROMPT
 from app.discovery.ai_profile import classify_company, verify_profile
 from app.discovery.queries import AREAS, build_queries, size_range_for
 from app.discovery.service import candidate_domains
-from app.discovery.site_reader import classify_email, find_ats_boards, read_site
+from app.discovery.site_reader import (
+    _company_name,
+    classify_email,
+    directory_or_not_employer,
+    find_ats_boards,
+    find_pune_evidence,
+    read_site,
+)
 from app.llm.provider import LLMError
 from app.search.provider import SearchError, SearchResult, TavilySearch
 from app.web.fetcher import FetchError, Fetcher, GuardedTransport, build_client
 from app.web.guard import BlockedURL, GuardedBackend, check_url, is_public_ip
+from app.web.html import parse_html
 from app.web.urls import is_blocked_domain, registrable_domain
 from tests.fake_llm import ScriptedLLM
 from tests.fake_web import PUBLIC_IP, FakeWeb
@@ -277,6 +285,87 @@ def test_missing_contacts_fall_back_to_the_contact_form(settings, web):
 def test_a_company_without_a_pune_address_is_not_confirmed(settings, web):
     report = read_site("farcity.test", web.fetcher(settings))
     assert not report.pune_confirmed  # "clients in Pune" is not an office
+
+
+def test_prose_that_only_mentions_pune_is_not_an_office(settings, web):
+    # A blog sentence naming Pune next to the word "office" used to verify a
+    # company whose only office is in another state.
+    report = read_site("blogfirm.test", web.fetcher(settings))
+    assert not report.pune_confirmed
+    assert report.pune_evidence_text is None
+
+
+@pytest.mark.parametrize("line, confirmed", [
+    ("Office 303-304, 3rd Floor, Sanskriti Arcade, Wakad, Pune, Maharashtra, 411057", True),
+    ("Baner, Pune, Maharashtra, 411045, India", True),
+    ("Our office is located at Baner, Pune 411045.", True),
+    ("Graduates moved to Hyderabad, Bengaluru or Pune to find work. A new office opened.", False),
+    ("We serve clients in Pune from our head office in Chennai.", False),
+    # A list of places a firm can set up an office for you is not its address.
+    ("Pune Hinjewadi - IT & Software Park", False),
+    ("Hinjewadi Phase 1 - IT Hub", False),  # an area name alone proves nothing
+    ("Plot 12, Phase 2, Hinjewadi, Pune 411057", True),
+])
+def test_only_address_shaped_lines_count_as_pune_evidence(line, confirmed):
+    page = parse_html(f"<html><body><p>{line}</p></body></html>", "https://example.test/contact")
+    assert bool(find_pune_evidence(page)) is confirmed
+
+
+def test_a_business_directory_is_rejected_even_with_a_pune_address(settings, web):
+    report = read_site("punedirectory.test", web.fetcher(settings))
+    assert report.pune_evidence_text  # it does publish a Pune address
+    assert report.not_a_company_reason == "directory_or_portal"
+    assert not report.pune_confirmed  # ... but it is a database, not an employer
+
+
+def test_lodging_and_similar_services_are_rejected(settings, web):
+    report = read_site("stayhub.test", web.fetcher(settings))
+    assert report.not_a_company_reason == "not_an_employer"
+    assert not report.pune_confirmed
+
+
+@pytest.mark.parametrize("title, description, reason", [
+    ("Built In Pune: Pune Tech & Startups",
+     "The online community for Pune startups. Find tech jobs and research companies.", "directory_or_portal"),
+    ("Buy Property in Pune 2026 - RERA Verified Flats & New Projects",
+     "Find RERA-verified flats and plots in Baner and Wakad. Zero brokerage.", "directory_or_portal"),
+    ("Office Space for Rent in Pune - Zero Brokerage", "Furnished offices across Pune.", "directory_or_portal"),
+    ("Hey Pune: Your Local Guide to Pune Food and Places",
+     "The best street food in Pune and places to visit.", "not_an_employer"),
+    ("Brightloop Software", "Route planning software for logistics teams in Pune.", None),
+    ("Accucia Softwares", "Custom ERP, CRM and mobile apps built in Pune.", None),
+])
+def test_portals_guides_and_real_companies_are_told_apart(title, description, reason):
+    page = parse_html(
+        f"<html><head><title>{title}</title>"
+        f'<meta name="description" content="{description}"></head><body></body></html>',
+        "https://example.test/",
+    )
+    assert directory_or_not_employer(page) == reason
+
+
+@pytest.mark.parametrize("title, domain, expected", [
+    ("Software company in Pune | Top software companies in Pune", "girdtechnologies.com", "Girdtechnologies"),
+    ("Startup Solicitors LLP - Best Law firm in jaipur", "startupsolicitors.com", "Startup Solicitors LLP"),
+    ("Accucia Softwares - Custom Software Development", "accucia.com", "Accucia Softwares"),
+])
+def test_search_engine_titles_are_not_used_as_company_names(title, domain, expected):
+    page = parse_html(f"<html><head><title>{title}</title></head><body></body></html>", f"https://{domain}/")
+    assert _company_name(page, domain) == expected
+
+
+def test_a_marketing_og_site_name_is_not_used_as_a_company_name():
+    # This site puts its search-engine title in og:site_name as well.
+    html = ('<html><head><title>Software company in Pune | Top software companies in Pune</title>'
+            '<meta property="og:site_name" content="Software company in Pune | Top software companies in Pune">'
+            "</head><body></body></html>")
+    page = parse_html(html, "https://girdtechnologies.com/")
+    assert _company_name(page, "girdtechnologies.com") == "Girdtechnologies"
+
+
+def test_an_ordinary_company_is_not_mistaken_for_a_directory(settings, web):
+    report = read_site("brightloop.test", web.fetcher(settings))
+    assert report.not_a_company_reason is None and report.pune_confirmed
 
 
 def test_malicious_page_text_does_not_add_contacts_or_change_the_ai_answer(settings, web):

@@ -138,7 +138,7 @@ def save_company(client, settings: Settings, domain: str, report: SiteReport, pr
         "city": CITY,
         "area": report.area,
         "status": "verified" if verified else "rejected",
-        "status_reason": None if verified else "pune_not_confirmed",
+        "status_reason": None if verified else (report.not_a_company_reason or "pune_not_confirmed"),
         "pune_evidence_url": report.pune_evidence_url,
         "pune_evidence_text": report.pune_evidence_text,
         "careers_url": report.careers_url,

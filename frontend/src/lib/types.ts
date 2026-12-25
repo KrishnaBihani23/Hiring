@@ -97,6 +97,17 @@ export interface Job {
   owner_user_id: string | null;
 }
 
+export interface CompanyContact {
+  id: string;
+  company_id: string;
+  contact_type: "email" | "phone" | "contact_form";
+  purpose: "hiring" | "general";
+  value: string;
+  contact_name: string | null;
+  source_url: string;
+  last_verified_at: string | null;
+}
+
 export interface Company {
   id: string;
   name: string;
@@ -104,9 +115,50 @@ export interface Company {
   city: string | null;
   area: string | null;
   industry: string | null;
+  industry_label: string | null;
   size_range: string | null;
+  size_verified: boolean;
+  size_label: string;
+  size_evidence: string | null;
+  size_source_url: string | null;
+  description: string | null;
   website: string | null;
   careers_url: string | null;
+  contact_form_url: string | null;
+  pune_evidence_url: string | null;
+  pune_evidence_text: string | null;
+  last_verified_at: string | null;
+  last_checked_at: string | null;
+  contacts: CompanyContact[];
+  hr_emails: string[];
+  open_jobs: number;
+}
+
+export interface DiscoveryOptions {
+  city: string;
+  areas: string[];
+  industries: { key: string; label: string }[];
+  sizes: { key: string; label: string }[];
+  search_available: boolean;
+  runs_per_day: number;
+}
+
+export interface DiscoveryRun {
+  id: string;
+  city: string;
+  areas: string[];
+  industries: string[];
+  sizes: string[];
+  status: "queued" | "running" | "completed" | "failed";
+  error_code: string | null;
+  message: string | null;
+  can_retry: boolean;
+  searches_used: number;
+  sites_checked: number;
+  companies_found: number;
+  companies_new: number;
+  created_at: string | null;
+  finished_at: string | null;
 }
 
 export interface GeneratedDocument {

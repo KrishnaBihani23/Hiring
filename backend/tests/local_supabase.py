@@ -39,6 +39,9 @@ LOCAL_BACKEND_ENV = {
     "LLM_MODEL": "",
     "LLM_API_KEY": "",
     "RESUME_WORKER_ENABLED": "false",
+    # Never a real search key in tests; workers are driven by the tests.
+    "TAVILY_API_KEY": "",
+    "DISCOVERY_WORKER_ENABLED": "false",
 }
 
 SKIP_REASON = (

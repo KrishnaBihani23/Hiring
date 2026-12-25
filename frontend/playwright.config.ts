@@ -48,6 +48,9 @@ export default defineConfig({
         LLM_MODEL: "fake-llm",
         LLM_API_KEY: "fake-local-test-key",
         RESUME_WORKER_ENABLED: "true",
+        // Never a real search key in tests; no background discovery.
+        TAVILY_API_KEY: "",
+        DISCOVERY_WORKER_ENABLED: "false",
         RESUME_WORKER_POLL_SECONDS: "0.5",
         LOG_LEVEL: "WARNING",
       },

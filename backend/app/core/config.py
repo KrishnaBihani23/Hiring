@@ -56,6 +56,44 @@ class Settings(BaseSettings):
     resume_max_attempts: int = 3
     resume_extract_timeout_seconds: float = 30.0
 
+    # --- Company discovery (web search + reading company websites) ---
+    # Leave TAVILY_API_KEY empty to run without web search: rechecks of known
+    # companies and job refreshes still run, new discovery runs fail clearly.
+    tavily_api_key: str = ""
+    search_timeout_seconds: float = 20.0
+    search_max_retries: int = 2
+    search_results_per_query: int = 10
+    discovery_worker_enabled: bool = True
+    discovery_poll_seconds: float = 5.0
+    discovery_stale_after_seconds: int = 1800
+    discovery_max_attempts: int = 3
+    discovery_searches_per_run: int = 12
+    discovery_max_sites_per_run: int = 40
+    discovery_daily_search_limit: int = 150  # Tavily credits per day, all users
+    discovery_daily_llm_token_limit: int = 300_000
+    discovery_daily_llm_cost_limit_usd: float = 0.50  # used only if LLM_*_COST_PER_MTOK are set
+    discovery_user_runs_per_day: int = 3
+    discovery_query_cooldown_days: int = 30
+    company_recheck_days: int = 7
+    company_recheck_batch: int = 3
+    # Website reading
+    crawler_user_agent: str = "HiringCopilotBot/0.3 (company and job discovery; respects robots.txt)"
+    crawler_max_pages_per_site: int = 6
+    crawler_connect_timeout_seconds: float = 5.0
+    crawler_read_timeout_seconds: float = 10.0
+    crawler_total_timeout_seconds: float = 20.0
+    crawler_max_bytes: int = 2_000_000
+    crawler_min_delay_seconds: float = 1.0  # between requests to one host
+    crawler_max_redirects: int = 5
+    company_llm_max_input_chars: int = 8000
+    company_llm_max_output_tokens: int = 500
+    # Prefix for daily usage counters (tests use their own namespace).
+    usage_namespace: str = ""
+
+    @property
+    def search_configured(self) -> bool:
+        return bool(self.tavily_api_key.strip())
+
     @property
     def llm_configured(self) -> bool:
         return bool(self.llm_api_key.strip() and self.llm_base_url.strip() and self.llm_model.strip())

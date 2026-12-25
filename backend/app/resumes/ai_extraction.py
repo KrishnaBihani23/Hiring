@@ -99,15 +99,17 @@ def _sentences(text: str) -> list[tuple[int, int]]:
     return [(a, b) for a, b in spans if text[a:b].strip()]
 
 
-def remove_instruction_text(text: str) -> tuple[str, int]:
-    """Returns the text without AI-directed sentences, and how many were removed."""
+def remove_instruction_text(text: str, claim_re: re.Pattern = _IMPERATIVE_CLAIM_RE) -> tuple[str, int]:
+    """Returns the text without AI-directed sentences, and how many were removed.
+    claim_re: imperative claims removed when the text also contains a strong
+    instruction (default: claims about a resume)."""
     spans = _sentences(text)
     strong = [bool(_STRONG_INSTRUCTION_RE.search(text[a:b])) for a, b in spans]
     if not any(strong):
         return text, 0
     out, removed, last = [], 0, 0
     for (a, b), is_strong in zip(spans, strong):
-        if is_strong or _IMPERATIVE_CLAIM_RE.search(text[a:b]):
+        if is_strong or claim_re.search(text[a:b]):
             out.append(text[last:a])
             out.append("[removed text]")
             last = b

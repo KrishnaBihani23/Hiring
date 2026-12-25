@@ -12,6 +12,8 @@ from app.core.config import get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import RequestContextMiddleware
+from app.discovery.router import router as discovery_router
+from app.discovery.worker import DiscoveryWorker
 from app.documents.router import router as documents_router
 from app.jobs.router import router as jobs_router
 from app.matching.router import router as matching_router
@@ -27,24 +29,31 @@ configure_logging(settings.log_level)
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    # Resume processing runs in a background thread of this process. Jobs are
-    # stored in the database, so a restart loses nothing (see processing.py).
-    worker = None
+    # Resume processing and discovery run in background threads of this
+    # process. Their work items are stored in the database, so a restart
+    # loses nothing (see resumes/processing.py and discovery/worker.py).
+    workers = []
+    supabase_ready = bool(settings.supabase_url and settings.supabase_service_role_key)
     if settings.resume_worker_enabled:
-        if settings.supabase_url and settings.supabase_service_role_key:
-            worker = ResumeWorker(settings)
+        if supabase_ready:
+            workers.append(ResumeWorker(settings))
         else:
             logging.getLogger("app").warning("resume_worker_not_started_supabase_not_configured")
-    if worker:
+    if settings.discovery_worker_enabled:
+        if supabase_ready:
+            workers.append(DiscoveryWorker(settings))
+        else:
+            logging.getLogger("app").warning("discovery_worker_not_started_supabase_not_configured")
+    for worker in workers:
         worker.start()
     try:
         yield
     finally:
-        if worker:
+        for worker in workers:
             worker.stop()
 
 
-app = FastAPI(title="Hiring API", version="0.2.0", lifespan=lifespan)
+app = FastAPI(title="Hiring API", version="0.3.0", lifespan=lifespan)
 
 app.add_middleware(RequestContextMiddleware)
 app.add_middleware(
@@ -69,6 +78,7 @@ app.include_router(profile_items_router)
 app.include_router(resumes_router)
 app.include_router(jobs_router)
 app.include_router(companies_router)
+app.include_router(discovery_router)
 app.include_router(matching_router)
 app.include_router(documents_router)
 app.include_router(applications_router)

@@ -50,6 +50,57 @@ class ScriptedLLM:
         return LLMResult(content=content, input_tokens=len(system + user) // 4, output_tokens=200, model=self.model)
 
 
+def job_text_from(user_message: str) -> str | None:
+    match = re.search(r"<<<JOB_START>>>\n(.*)\n<<<JOB_END>>>", user_message, re.S)
+    return match.group(1) if match else None
+
+
+def requirement_reader(user_message: str) -> dict:
+    """Behaves like a careful model reading one job posting: every requirement
+    it returns is a skill the posting really names, quoted from the sentence
+    it appears in."""
+    from app.matching import skills as skill_vocab
+
+    text = job_text_from(user_message) or ""
+    found = skill_vocab.find_in_text(text)
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?\n])\s+", text) if s.strip()]
+
+    def quote_for(name: str) -> str:
+        for sentence in sentences:
+            if skill_vocab.find_in_text(sentence).get(name):
+                return sentence.strip(" .")
+        return ""
+
+    required, preferred = [], []
+    for name in found:
+        quote = quote_for(name)
+        if not quote:
+            continue
+        entry = {"name": name, "source_text": quote}
+        (preferred if re.search(r"\b(?:a plus|nice to have|good to have|preferred)\b", quote, re.I)
+         else required).append(entry)
+
+    years = re.search(r"(\d{1,2})\+?\s*(?:-|to)?\s*(\d{1,2})?\s*years?", text, re.I)
+    quote = ""
+    if years:
+        quote = next((s.strip(" .") for s in sentences if years.group(0) in s), "")
+    return {
+        "required_skills": required[:30],
+        "preferred_skills": preferred[:30],
+        "min_years": float(years.group(1)) if years and quote else None,
+        "max_years": float(years.group(2)) if years and years.group(2) and quote else None,
+        "experience_source_text": quote or None,
+        "education": [],
+    }
+
+
+def answer_for(user_message: str) -> dict:
+    """Routes a request to the right fake reader by the markers it carries."""
+    if job_text_from(user_message) is not None:
+        return requirement_reader(user_message)
+    return quote_extractor(user_message)
+
+
 def resume_text_from(user_message: str) -> str:
     match = re.search(r"<<<RESUME_START>>>\n(.*)\n<<<RESUME_END>>>", user_message, re.S)
     assert match, "resume text was not wrapped in the expected markers"

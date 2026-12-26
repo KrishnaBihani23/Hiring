@@ -8,3 +8,8 @@ httpx>=0.27.0
 python-multipart>=0.0.12
 pypdf>=5.1.0
 python-docx>=1.1.2
+# Local embeddings for job matching. fastembed is Apache-2.0 and runs the
+# model as ONNX, so no PyTorch is needed; the model it loads
+# (BAAI/bge-small-en-v1.5, 384 dimensions, ~67 MB) is MIT licensed, which
+# allows commercial use. Nothing is sent anywhere to be embedded.
+fastembed>=0.4

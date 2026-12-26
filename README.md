@@ -399,37 +399,90 @@ returns goes through the same word-for-word check before it is kept.
 
 ## Job matching
 
-`POST /matching/run` scores every open job a user can see against their own
-profile items and job preferences, and saves the result in `job_matches`.
-**No model is called**: the score is built by code
-(`backend/app/matching/engine.py`) so every point of it can be explained, and
-one run covers hundreds of jobs at no AI cost. Each person may run it
-`MATCHING_RUNS_PER_USER_PER_DAY` times a day, counted on their own key.
+`POST /matching/run` scores the open jobs a user can see against their own
+profile and preferences, and saves the result in `job_matches` with the
+reasons behind it. **A score says how well a posting lines up with a profile.
+It is not a chance of being selected**, and it is labelled that way in the API
+(`score_meaning`) and on every screen that shows one.
 
-The score is a weighted average of five parts - skills (0.40), role (0.20),
-location (0.20), experience (0.15) and job type (0.05) - and each part stores
-the reason behind it and the evidence it used. Evidence is only ever a value
-that really appears on the user's profile or in the posting.
+### What counts as the profile
+
+Only items the user **confirmed or entered themselves**
+(`review_status = 'confirmed'` or `source = 'user'`). If a profile has nothing
+confirmed but has items waiting for review, the run stops with 409 and asks
+them to review it first, rather than scoring against text they have not
+checked.
+
+Nothing about a person reaches a score: name, gender, age, photo, religion,
+caste, marital status and the institution attended are never read into the
+profile and never embedded. A degree and field of study are read, because a
+posting may genuinely require them. Two profiles identical in ability score
+the same whatever their personal details - there is a test for exactly that.
+
+### The pipeline
+
+1. **Filter on facts** - status, location, work mode and job type. Only what a
+   posting actually states can rule it out; silence never does.
+2. **Shortlist** - the remaining jobs are ranked by skill overlap and by how
+   close the work is, using embeddings.
+3. **Read requirements** - required skills, preferred skills, years of
+   experience and education, each with the words from the posting it came
+   from. Code reads every posting; the **model is asked only for shortlisted
+   jobs**, inside the `jobs` AI budget, and the answer is cached in
+   `job_requirements` by the hash of the description, so the same posting is
+   never read twice however many users it is scored for. Anything the model
+   returns whose quote is not in the posting word for word is dropped.
+4. **Score in code** - no model decides a score.
+
+### Embeddings
+
+`BAAI/bge-small-en-v1.5` (**MIT licence**, so commercial use is allowed; 384
+dimensions, ~67 MB) runs locally through `fastembed` (Apache-2.0) as ONNX, so
+nothing is sent anywhere to be embedded and no AI budget is spent. The model
+name and version are saved in `embedding_models` and on every vector, so a
+model change is told apart from a text change and vectors from different
+models are never compared. Jobs and profiles are re-embedded **only when their
+text changes**, which is checked with a content hash. Vectors live in
+`pgvector` columns with an HNSW cosine index.
+
+### The score
+
+Weights are config (`MATCHING_WEIGHT_*`), not code:
+
+| Part | Weight | What it compares |
+| --- | --- | --- |
+| Required skills | 40 | What the posting requires against the skills on the profile |
+| Experience | 20 | The years it asks for against the user's stated level |
+| Semantic similarity | 20 | How close the work is to what the profile describes |
+| Location and work mode | 10 | Where it is against where they want to work |
+| Education and job type | 10 | The degree it asks for, and full-time against internship |
+
+Each part stores its reason and the evidence it used - a profile item id, a
+quote from the posting, or both - so every claim can be traced back.
 
 ### Missing information
 
-A part that **cannot be judged** - a posting with no requirements, no stated
-experience level, no job type, or a profile with no preferences - is left out
-of the score instead of being counted as zero, listed in
-`missing_information` as *not mentioned*, and lowers the confidence
-(`high` / `medium` / `low` follows how much of the weight could be judged).
-A job is never marked down for what its posting failed to say.
+A part that **cannot be judged** is left out of the score instead of being
+counted as zero, listed in `missing_information` as *not mentioned*, and
+lowers the confidence (`high` / `medium` / `low` follows how much of the
+weight could be judged). A job is never marked down for what its posting
+failed to say. Two caps keep that from being gamed, and both are written into
+`missing_information` rather than applied quietly:
 
-The other side of that rule is a guard: when **less than half** the weight
-could be judged, one part alone is carrying the score, so it is capped at 70
-and the cap is written into `missing_information` rather than applied
-quietly. Without it, a posting that merely happened to use five words from a
-skills list scored 100 on no other evidence.
+* A posting that never says what skills it wants cannot pass
+  `MATCHING_UNKNOWN_REQUIREMENTS_CAP` (55) - its largest part could not be
+  judged at all.
+* A clear experience gap (`MATCHING_EXPERIENCE_GAP_YEARS`, 2 years or more
+  beyond what the user has) holds the score to
+  `MATCHING_EXPERIENCE_MISMATCH_CAP` (45) however well the rest fits, so a
+  fresher never sees a five-year role as a strong match.
 
-A posting with no experience field can still state its level in its own
-title. "Senior", "Principal", "Staff", "Lead", "Manager", "Engineer III" and
-similar are read from the title for a user who asked for fresher work: that
-is known, not missing, and scores low instead of being dropped.
+### Related skills are not the same skills
+
+A requirement is met only by the skill itself. A skill in the same family -
+React against Vue, PostgreSQL against MySQL, Tally against QuickBooks - is
+reported under `related_skills` with the skills the user actually has, earns
+**nothing** toward the score, and is shown as "related, not the same".
 
 ### Jobs with no stated location
 
@@ -442,11 +495,26 @@ is known, not missing, and scores low instead of being dropped.
 | `none` | the job is somewhere the user did not ask for |
 | `unknown` | neither side said enough |
 
-A `company_only` job scores **half** the location part, never full, its
-reason reads "Pune company, job location not mentioned", the gap is added to
-`missing_information`, and the confidence is pushed down one step - so such a
-job can never reach high confidence on an otherwise perfect match.
-`GET /matching/matches?location_match=company_only` lists them on their own.
+A `company_only` job scores **half** the location part, never full, reads
+"Pune company, job location not mentioned", and drops a confidence step, so it
+can never reach high confidence.
+
+### Keeping scores fresh
+
+Database triggers put a user on `match_queue` when their profile items, their
+preferences, or the shared jobs change; the background worker drains it
+(`MatchRefreshTask`). A change to the jobs queues only users who have
+something to match on. Matches are private to one user by RLS, and every
+query in the service repeats the user id because the service role bypasses RLS.
+
+### Where matches are shown
+
+The **Matches** page lists them with the score, confidence, matched, missing
+and related skills, each reason and what the posting did not say. The
+**Dashboard** shows the top few as "Recommended for you", and the **Jobs**
+page can sort by best match, filter by a minimum match score, and hide jobs
+marked **not interested**. Marking a job not interested hides it everywhere
+until it is undone.
 
 ## Testing
 

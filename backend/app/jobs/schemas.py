@@ -57,6 +57,11 @@ class Job(BaseModel):
     created_at: str | None = None
     is_saved: bool = False
     is_mine: bool = False
+    # This user's own match, when matching has been run. A score is how well
+    # the posting lines up with their profile, not a chance of selection.
+    match_score: float | None = None
+    match_confidence: Literal["high", "medium", "low"] | None = None
+    not_interested: bool = False
 
     @computed_field
     @property

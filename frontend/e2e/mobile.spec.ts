@@ -137,7 +137,9 @@ for (const [name, path] of [["Companies", "/companies"], ["Jobs", "/jobs"], ["Pr
       // judged and the scores are low: show every score, not just 40 and up.
       await page.getByLabel("Minimum score").selectOption("0");
       await page.getByRole("button", { name: "Score jobs now" }).click();
-      await expect(page.getByText(/Scored \d+ open jobs/)).toBeVisible();
+      // A real run: it loads the local embedding model and embeds any job it
+      // has not seen, so it is given room rather than hurried.
+      await expect(page.getByText(/Scored \d+ of \d+ open jobs/)).toBeVisible({ timeout: 90_000 });
       await expect(page.getByTestId("match-card").first()).toBeVisible();
       await page.getByTestId("match-card").first().getByRole("button", { name: "Why this score" }).click();
     }

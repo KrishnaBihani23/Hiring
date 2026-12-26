@@ -80,10 +80,36 @@ class Settings(BaseSettings):
     jobs_daily_llm_token_limit: int = 200_000
     jobs_daily_llm_cost_limit_usd: float = 0.35
     discovery_user_runs_per_day: int = 3
-    # Matching. It calls no model, so the only limits are how many jobs one
-    # run looks at and how often a person may ask for a fresh run.
+    # Matching. Scoring itself is code; the model is used only to read the
+    # requirements out of shortlisted postings, inside the jobs AI budget.
     matching_max_jobs_per_run: int = 500
     matching_runs_per_user_per_day: int = 20
+    # How many of the filtered jobs get a full read, best similarity first.
+    matching_shortlist_size: int = 40
+    matching_llm_max_input_chars: int = 6000
+    matching_llm_max_output_tokens: int = 700
+    # Score weights, out of 100. Change them here, not in code.
+    matching_weight_required_skills: int = 40
+    matching_weight_experience: int = 20
+    matching_weight_semantic: int = 20
+    matching_weight_location: int = 10
+    matching_weight_education: int = 10
+    # A clear experience gap (this many years or more beyond what the user
+    # has) holds the score down, whatever else fits.
+    matching_experience_gap_years: float = 2.0
+    matching_experience_mismatch_cap: int = 45
+    # A posting that never says what it wants cannot be shown as a strong
+    # match: its biggest part (required skills, 40) could not be judged at all.
+    matching_unknown_requirements_cap: int = 55
+    # A posting that names only one or two skills tells us little about what it
+    # wants, so matching one of them is not a full skills match.
+    matching_min_requirements_for_full: int = 3
+    matching_thin_requirements_cap: int = 70
+    # Background rescoring
+    matching_worker_enabled: bool = True
+    matching_queue_batch: int = 3
+    matching_stale_after_seconds: int = 900
+    matching_max_attempts: int = 3
     discovery_query_cooldown_days: int = 30
     company_recheck_days: int = 7
     company_recheck_batch: int = 3

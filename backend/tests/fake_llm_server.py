@@ -2,16 +2,17 @@
 
     python -m tests.fake_llm_server --port 8099
 
-Answers POST /v1/chat/completions like a careful model would on the sample
-resumes (see tests/fake_llm.py). It lets the e2e tests exercise the real
-backend HTTP client and the review UI without any real AI service or key.
+Answers POST /v1/chat/completions like a careful model would: for a resume it
+quotes the resume, and for a job posting it lists only the skills the posting
+really names, quoted from it (see tests/fake_llm.py). It lets the e2e tests
+exercise the real backend HTTP client without any real AI service or key.
 """
 
 import argparse
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from tests.fake_llm import quote_extractor
+from tests.fake_llm import answer_for
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -27,7 +28,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
         user_message = next(m["content"] for m in body["messages"] if m["role"] == "user")
-        content = quote_extractor(user_message)
+        content = answer_for(user_message)
         response = {
             "model": "fake-llm",
             "choices": [{"message": {"role": "assistant", "content": json.dumps(content)}, "finish_reason": "stop"}],

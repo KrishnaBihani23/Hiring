@@ -113,6 +113,12 @@ export interface Job {
   closed_at: string | null;
   is_saved: boolean;
   is_mine: boolean;
+  /** This user's own match for the job, when matching has been run. A score is
+   *  how well the posting lines up with their profile, not a chance of being
+   *  selected. */
+  match_score: number | null;
+  match_confidence: "high" | "medium" | "low" | null;
+  not_interested: boolean;
 }
 
 export interface CompanyContact {
@@ -213,10 +219,32 @@ export interface JobCounts {
 }
 
 export interface MatchReason {
-  part: string;
+  part: "required_skills" | "experience" | "semantic" | "location" | "education" | string;
   score: number | null;
   detail: string;
-  evidence: string[];
+  evidence: Record<string, unknown>[];
+}
+
+/** A skill the posting asks for and the profile holds, linked to both. */
+export interface MatchingSkill {
+  name: string;
+  as_written: string | null;
+  profile_item_id: string | null;
+  source_text: string | null;
+}
+
+export interface MissingSkill {
+  name: string;
+  source_text: string | null;
+}
+
+/** A skill the posting asks for that is only related to one the user has.
+ *  It is never counted as the skill itself. */
+export interface RelatedSkill {
+  name: string;
+  you_have: string[];
+  profile_item_id: string | null;
+  source_text: string | null;
 }
 
 /** A scored job. `location_match` is kept apart from the score: `company_only`
@@ -228,17 +256,40 @@ export interface JobMatch {
   score: number | null;
   confidence: "high" | "medium" | "low";
   location_match: "confirmed" | "company_only" | "none" | "unknown";
+  location_fit: string | null;
+  experience_fit: string | null;
+  matching_skills: MatchingSkill[];
+  missing_skills: MissingSkill[];
+  related_skills: RelatedSkill[];
+  summary: string | null;
+  semantic_similarity: number | null;
+  weights: Record<string, number>;
   reasons: MatchReason[];
   missing_information: string[];
+  embedding_model: string | null;
+  not_interested: boolean;
   computed_at: string | null;
+  score_meaning: string;
   job: Partial<Job> | null;
 }
 
 export interface MatchRunSummary {
+  jobs_considered: number;
+  jobs_filtered_out: number;
   jobs_scored: number;
-  has_profile: boolean;
-  has_preferences: boolean;
+  shortlisted: number;
+  read_by_llm: number;
+  read_from_cache: number;
+  read_by_code: number;
+  llm_input_tokens: number;
+  llm_output_tokens: number;
+  jobs_embedded: number;
+  profile_embedded: boolean;
+  budget_stopped: string | null;
+  seconds: number;
   confidence: Record<string, number>;
   location_match: Record<string, number>;
-  computed_at: string;
+  embedding_model: string;
+  weights: Record<string, number>;
+  score_meaning: string;
 }

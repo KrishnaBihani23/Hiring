@@ -81,7 +81,9 @@ test("scoring shows why, and a job with no stated location is only a partial mat
   await expect(page.getByRole("heading", { name: "Matches", level: 1 })).toBeVisible();
 
   await page.getByRole("button", { name: "Score jobs now" }).click();
-  await expect(page.getByText(/Scored \d+ open jobs/)).toBeVisible();
+  // A real run: it loads the local embedding model and embeds any job it
+  // has not seen, so it is given room rather than hurried.
+  await expect(page.getByText(/Scored \d+ of \d+ open jobs/)).toBeVisible({ timeout: 90_000 });
 
   const cards = page.getByTestId("match-card");
   const stated = cards.filter({ hasText: `Backend Developer ${stamp}` }).first();
@@ -89,12 +91,16 @@ test("scoring shows why, and a job with no stated location is only a partial mat
   await expect(stated).toBeVisible();
   await expect(unstated).toBeVisible();
 
-  // The stated job: high confidence, and the reasons name real skills.
+  // The stated job: high confidence, and the reasons name real skills with
+  // the words from the posting they were asked for in.
   await expect(stated).toContainText("high confidence");
   await stated.getByRole("button", { name: "Why this score" }).click();
-  await expect(stated).toContainText("Skills:");
+  await expect(stated).toContainText("Skills it asks for");
   await expect(stated).toContainText("Python");
-  await expect(stated).toContainText("This job is in pune.");
+  await expect(stated).toContainText("Where each matched skill comes from");
+  await expect(stated).toContainText("This job is in pune, where you asked.");
+  // The score is never presented as a chance of being selected.
+  await expect(stated).toContainText("not a chance of being selected");
 
   // The job with no stated location: labelled, partial, and never high.
   await expect(unstated.getByTestId("match-location-unconfirmed"))
@@ -105,8 +111,16 @@ test("scoring shows why, and a job with no stated location is only a partial mat
   await expect(unstated).toContainText("Not mentioned in this posting");
   await expect(unstated).toContainText("50%");
 
+  // Not interested hides it, and the choice can be undone.
+  await unstated.getByRole("button", { name: "Not interested" }).click();
+  await expect(cards.filter({ hasText: `Backend Developer No Location ${stamp}` })).toHaveCount(0);
+  await page.getByLabel("Include jobs marked not interested").check();
+  await expect(cards.filter({ hasText: `Backend Developer No Location ${stamp}` })).toHaveCount(1);
+
   // Filtering to company-city-only matches keeps the stated one out.
   await page.getByLabel("Location").selectOption("company_only");
+  await page.getByLabel("Include jobs marked not interested").uncheck();
+  await page.getByLabel("Include jobs marked not interested").check();
   await expect(cards.filter({ hasText: `Backend Developer No Location ${stamp}` })).toHaveCount(1);
   await expect(cards.filter({ hasText: `Backend Developer ${stamp} ` })).toHaveCount(0);
 });

@@ -8,11 +8,11 @@ const CONFIDENCE_STYLE: Record<string, string> = {
 };
 
 const PART_LABEL: Record<string, string> = {
-  skills: "Skills",
-  role: "Role",
-  location: "Location",
+  required_skills: "Skills it asks for",
   experience: "Experience",
-  job_type: "Job type",
+  semantic: "How close the work is",
+  location: "Location and work mode",
+  education: "Education and job type",
 };
 
 function scoreColour(score: number | null): string {
@@ -22,7 +22,12 @@ function scoreColour(score: number | null): string {
   return "text-slate-600";
 }
 
-export function MatchCard({ match }: { match: JobMatch }) {
+interface Props {
+  match: JobMatch;
+  onNotInterested?: (jobId: string, value: boolean) => void;
+}
+
+export function MatchCard({ match, onNotInterested }: Props) {
   const [open, setOpen] = useState(false);
   const job = match.job;
   const partial = match.location_match === "company_only";
@@ -51,38 +56,115 @@ export function MatchCard({ match }: { match: JobMatch }) {
           </p>
         </div>
         <div className="shrink-0 text-right">
-          <p className={`text-2xl font-semibold ${scoreColour(match.score)}`}>{match.score ?? "-"}</p>
+          <p className={`text-2xl font-semibold ${scoreColour(match.score)}`} title={match.score_meaning}>
+            {match.score ?? "-"}
+          </p>
           <span className={`rounded px-2 py-0.5 text-xs ${CONFIDENCE_STYLE[match.confidence]}`}>
             {match.confidence} confidence
           </span>
         </div>
       </div>
 
-      <button
-        type="button"
-        className="mt-3 text-sm text-blue-700 hover:underline"
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
-      >
-        {open ? "Hide why" : "Why this score"}
-      </button>
+      {match.summary && <p className="mt-2 text-sm text-slate-700">{match.summary}</p>}
+
+      <div className="mt-2 flex flex-wrap gap-1 text-xs">
+        {match.matching_skills.slice(0, 8).map((skill) => (
+          <span key={skill.name} className="rounded bg-emerald-100 px-2 py-0.5 text-emerald-800"
+                title={skill.source_text ?? ""}>
+            {skill.name}
+          </span>
+        ))}
+        {match.missing_skills.slice(0, 6).map((skill) => (
+          <span key={skill.name} className="rounded bg-slate-100 px-2 py-0.5 text-slate-600"
+                title={skill.source_text ?? ""}>
+            {skill.name} (missing)
+          </span>
+        ))}
+        {match.related_skills.slice(0, 4).map((skill) => (
+          <span key={`r-${skill.name}`} className="rounded bg-sky-100 px-2 py-0.5 text-sky-800"
+                data-testid="related-skill"
+                title={`You have ${skill.you_have.join(", ")}, which is related but not the same`}>
+            {skill.name}: related to {skill.you_have.join(", ")}
+          </span>
+        ))}
+      </div>
+
+      <div className="mt-3 flex flex-wrap items-center gap-3 text-sm">
+        <button type="button" className="text-blue-700 hover:underline" aria-expanded={open}
+                onClick={() => setOpen((v) => !v)}>
+          {open ? "Hide why" : "Why this score"}
+        </button>
+        {job?.apply_url && (
+          <a className="text-blue-700 hover:underline" href={job.apply_url} target="_blank"
+             rel="noreferrer noopener">
+            Open the job posting
+          </a>
+        )}
+        {onNotInterested && (
+          <button type="button" className="text-slate-500 hover:underline"
+                  onClick={() => onNotInterested(match.job_id, !match.not_interested)}>
+            {match.not_interested ? "Interested again" : "Not interested"}
+          </button>
+        )}
+      </div>
 
       {open && (
         <div className="mt-3 space-y-3 border-t border-slate-100 pt-3 text-sm">
           <ul className="space-y-1">
             {match.reasons.map((reason) => (
               <li key={reason.part} className="flex flex-wrap gap-x-2 text-slate-700">
-                <span className="font-medium">{PART_LABEL[reason.part] ?? reason.part}:</span>
+                <span className="font-medium">{PART_LABEL[reason.part] ?? reason.part}</span>
+                <span className="text-slate-400">
+                  (weight {match.weights[reason.part] ?? "-"})
+                </span>
                 <span>{reason.detail}</span>
-                {reason.evidence.length > 0 && (
-                  <span className="text-slate-500">({reason.evidence.join(", ")})</span>
-                )}
                 <span className={scoreColour(reason.score === null ? null : reason.score * 100)}>
                   {reason.score === null ? "not counted" : `${Math.round(reason.score * 100)}%`}
                 </span>
               </li>
             ))}
           </ul>
+
+          {match.experience_fit && (
+            <p className="text-slate-700">
+              <span className="font-medium">Experience fit:</span> {match.experience_fit}
+            </p>
+          )}
+          {match.location_fit && (
+            <p className="text-slate-700">
+              <span className="font-medium">Location fit:</span> {match.location_fit}
+            </p>
+          )}
+
+          {match.matching_skills.length > 0 && (
+            <div>
+              <p className="font-medium text-slate-700">Where each matched skill comes from</p>
+              <ul className="list-inside list-disc text-slate-600">
+                {match.matching_skills.map((skill) => (
+                  <li key={skill.name}>
+                    <span className="font-medium">{skill.name}</span>
+                    {skill.as_written && skill.as_written !== skill.name && ` (on your profile as "${skill.as_written}")`}
+                    {skill.source_text && <> &mdash; the posting says: &ldquo;{skill.source_text}&rdquo;</>}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {match.related_skills.length > 0 && (
+            <div>
+              <p className="font-medium text-slate-700">Related, not the same</p>
+              <ul className="list-inside list-disc text-slate-600">
+                {match.related_skills.map((skill) => (
+                  <li key={skill.name}>
+                    It asks for <span className="font-medium">{skill.name}</span>; you have{" "}
+                    {skill.you_have.join(", ")}. This is not counted as having {skill.name}.
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           {match.missing_information.length > 0 && (
             <div>
               <p className="font-medium text-slate-700">Not mentioned in this posting</p>
@@ -97,16 +179,11 @@ export function MatchCard({ match }: { match: JobMatch }) {
               </p>
             </div>
           )}
-          {job?.apply_url && (
-            <a
-              className="inline-block text-blue-700 hover:underline"
-              href={job.apply_url}
-              target="_blank"
-              rel="noreferrer noopener"
-            >
-              Open the job posting
-            </a>
-          )}
+
+          <p className="text-xs text-slate-500">
+            {match.score_meaning}
+            {match.embedding_model && <> Compared with {match.embedding_model}.</>}
+          </p>
         </div>
       )}
     </li>

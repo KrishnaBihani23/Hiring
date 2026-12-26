@@ -32,11 +32,26 @@ def _saved_ids(client, user_id: str) -> set[str]:
     return {r["job_id"] for r in rows}
 
 
-def _decorate(rows: list[dict], user_id: str, saved: set[str]) -> list[dict]:
+def _decorate(rows: list[dict], user_id: str, saved: set[str],
+              matches: dict[str, dict] | None = None) -> list[dict]:
     for row in rows:
         row["is_saved"] = row["id"] in saved
         row["is_mine"] = row.get("owner_user_id") == user_id
+        match = (matches or {}).get(row["id"])
+        # The user's own score for this job, if matching has been run. It says
+        # how well the posting lines up with their profile, not a chance of
+        # being selected.
+        row["match_score"] = match["score"] if match else None
+        row["match_confidence"] = match["confidence"] if match else None
+        row["not_interested"] = bool(match["not_interested"]) if match else False
     return rows
+
+
+def _my_matches(client, user_id: str) -> dict[str, dict]:
+    rows = client.table("job_matches").select("job_id,score,confidence,not_interested") \
+        .eq("user_id", user_id).order("score", desc=True, nullsfirst=False).limit(1000) \
+        .execute().data or []
+    return {r["job_id"]: r for r in rows}
 
 
 @router.get("", response_model=list[Job])
@@ -49,6 +64,9 @@ def list_jobs(
     saved: bool = False,
     location: Literal["confirmed", "company_only"] | None = Query(
         None, description="confirmed: the posting named its location. company_only: it did not."),
+    sort: Literal["newest", "match"] = "newest",
+    min_match_score: int = Query(0, ge=0, le=100),
+    hide_not_interested: bool = False,
     status_filter: Literal["open", "closed", "all"] = Query("open", alias="status"),
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0, le=10000),
@@ -56,7 +74,23 @@ def list_jobs(
 ) -> list[dict]:
     client = get_service_client()
     saved_ids = _saved_ids(client, user_id)
+    # Sorting or filtering by match needs this user's own scores, so they are
+    # read first and the job list is narrowed to the jobs they cover.
+    matches: dict[str, dict] = {}
+    if sort == "match" or min_match_score > 0 or hide_not_interested:
+        matches = _my_matches(client, user_id)
     query = _visible(client.table("jobs").select(_COLUMNS), user_id)
+    if sort == "match" or min_match_score > 0:
+        wanted = [job_id for job_id, m in matches.items()
+                  if (m["score"] or 0) >= min_match_score
+                  and not (hide_not_interested and m["not_interested"])]
+        if not wanted:
+            return []
+        query = query.in_("id", wanted[:1000])
+    elif hide_not_interested:
+        hidden = [job_id for job_id, m in matches.items() if m["not_interested"]]
+        for job_id in hidden[:200]:
+            query = query.neq("id", job_id)
     if status_filter != "all":
         query = query.eq("status", status_filter)
     if q:
@@ -79,9 +113,17 @@ def list_jobs(
         if not saved_ids:
             return []
         query = query.in_("id", sorted(saved_ids)[:500])
-    rows = query.order("posted_at", desc=True, nullsfirst=False).order("first_seen_at", desc=True) \
-        .range(offset, offset + limit - 1).execute().data or []
-    return _decorate(rows, user_id, saved_ids)
+    if sort == "match":
+        # The order comes from the scores, so the page is taken after sorting.
+        rows = query.limit(1000).execute().data or []
+        rows.sort(key=lambda r: -((matches.get(r["id"]) or {}).get("score") or 0))
+        rows = rows[offset:offset + limit]
+    else:
+        rows = query.order("posted_at", desc=True, nullsfirst=False).order("first_seen_at", desc=True) \
+            .range(offset, offset + limit - 1).execute().data or []
+        if not matches:
+            matches = _my_matches(client, user_id)
+    return _decorate(rows, user_id, saved_ids, matches)
 
 
 @router.get("/counts")
@@ -123,7 +165,7 @@ def get_job(job_id: UUID, user_id: str = Depends(get_current_user_id)) -> dict:
     row = first_or_none(_visible(client.table("jobs").select(_COLUMNS).eq("id", str(job_id)), user_id))
     if not row:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found")
-    return _decorate([row], user_id, _saved_ids(client, user_id))[0]
+    return _decorate([row], user_id, _saved_ids(client, user_id), _my_matches(client, user_id))[0]
 
 
 @router.post("", response_model=Job, status_code=status.HTTP_201_CREATED)

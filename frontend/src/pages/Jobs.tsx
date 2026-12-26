@@ -27,6 +27,9 @@ export function Jobs() {
   const [reload, setReload] = useState(0);
 
   const [counts, setCounts] = useState<JobCounts | null>(null);
+  const [sort, setSort] = useState<"newest" | "match">("newest");
+  const [minMatch, setMinMatch] = useState(0);
+  const [hideNotInterested, setHideNotInterested] = useState(true);
 
   useEffect(() => {
     if (!companyId) {
@@ -51,6 +54,9 @@ export function Jobs() {
     if (companyId) search.set("company_id", companyId);
     if (savedOnly) search.set("saved", "true");
     if (showClosed) search.set("status", "all");
+    if (sort === "match") search.set("sort", "match");
+    if (minMatch > 0) search.set("min_match_score", String(minMatch));
+    if (hideNotInterested) search.set("hide_not_interested", "true");
     return `/jobs?${search.toString()}`;
   }
 
@@ -71,7 +77,7 @@ export function Jobs() {
       window.clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, city, experience, source, savedOnly, showClosed, companyId, reload]);
+  }, [q, city, experience, source, savedOnly, showClosed, companyId, reload, sort, minMatch, hideNotInterested]);
 
   async function loadMore() {
     const more = await apiFetch<Job[]>(query(jobs?.length ?? 0));
@@ -131,7 +137,7 @@ export function Jobs() {
         </p>
       )}
 
-      <form className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6" onSubmit={(e) => e.preventDefault()} aria-label="Filter jobs">
+      <form className="grid gap-3 sm:grid-cols-3 lg:grid-cols-8" onSubmit={(e) => e.preventDefault()} aria-label="Filter jobs">
         <label className="text-xs font-medium text-slate-600 sm:col-span-2">
           Search
           <input className={select} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Role, skill or company" />
@@ -164,9 +170,29 @@ export function Jobs() {
             <option value="user_pasted">Pasted by me</option>
           </select>
         </label>
+        <label className="text-xs font-medium text-slate-600">
+          Sort by
+          <select className={select} value={sort} onChange={(e) => setSort(e.target.value as "newest" | "match")}>
+            <option value="newest">Newest</option>
+            <option value="match">Best match</option>
+          </select>
+        </label>
+        <label className="text-xs font-medium text-slate-600">
+          Minimum match
+          <select className={select} value={minMatch} onChange={(e) => setMinMatch(Number(e.target.value))}>
+            <option value={0}>Any</option>
+            <option value={40}>40+</option>
+            <option value={60}>60+</option>
+            <option value={80}>80+</option>
+          </select>
+        </label>
         <div className="flex flex-col justify-end gap-1 pb-1 text-sm text-slate-700">
           <label className="flex items-center gap-2">
             <input type="checkbox" checked={savedOnly} onChange={(e) => setSavedOnly(e.target.checked)} /> Saved only
+          </label>
+          <label className="flex items-center gap-2">
+            <input type="checkbox" checked={hideNotInterested}
+                   onChange={(e) => setHideNotInterested(e.target.checked)} /> Hide not interested
           </label>
           <label className="flex items-center gap-2">
             <input type="checkbox" checked={showClosed} onChange={(e) => setShowClosed(e.target.checked)} /> Include closed

@@ -1,17 +1,20 @@
-"""Score a job against one user's profile, by code only.
+"""Scoring a job against one profile. Code only: no model decides a score.
 
-Three rules shape everything here:
+The rules this follows, in order of importance:
 
-* Nothing is invented. Every reason points at a value that is really in the
-  user's profile or in the job posting.
-* What a posting does not say is "not mentioned", never assumed. A component
-  that cannot be judged is left out of the score instead of counted as zero,
-  and it lowers the confidence.
-* A job whose posting named no location is at most a PARTIAL location match,
-  whatever its company's address says.
-
-No model is called: the score must be explainable line by line, and matching
-runs over hundreds of jobs per user.
+* Only what the user confirmed or entered counts as their profile, and only
+  what a posting itself says counts as its requirements.
+* A part that cannot be judged is left out of the score, not counted as a
+  match and not counted as a failure. The weight moves to the parts that can
+  be judged, and the confidence falls.
+* A clear experience gap holds the score down however well the rest fits, so
+  a fresher never sees a five-year role as a strong match.
+* A related skill is never counted as the skill itself. It is shown apart.
+* Nothing about a person's name, gender, age, photo, religion, caste, marital
+  status or the standing of their college ever reaches a score. None of it is
+  read here at all.
+* The score says how well a posting lines up with a profile. It is not a
+  chance of being selected, and it is labelled that way wherever it is shown.
 """
 
 from __future__ import annotations
@@ -19,9 +22,15 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-NOT_MENTIONED = "not mentioned"
+from app.core.config import Settings
+from app.matching import skills as skill_vocab
 
-# City keys used by the collector, and the words a user may have typed.
+NOT_MENTIONED = "not mentioned"
+SCORE_MEANING = "This score is how well the posting lines up with your profile. It is not a chance of being selected."
+
+# What the user's stated level means in years, for comparing with a posting.
+LEVEL_YEARS = {"fresher": 0.0, "0-1": 0.5, "1-3": 2.0, "3-5": 4.0, "5+": 6.0}
+
 CITY_WORDS = {
     "pune": ("pune", "pimpri", "chinchwad", "hinjewadi", "baner", "kharadi", "wakad",
              "viman nagar", "magarpatta"),
@@ -29,249 +38,425 @@ CITY_WORDS = {
     "remote_india": ("remote", "work from home", "wfh", "anywhere", "india"),
 }
 
-# Enough of a description to judge skills against. Shorter than this and the
-# posting simply does not say what it wants.
-MIN_DESCRIPTION_CHARS = 200
-# Matching this many of the user's skills counts as a full skills match: a
-# fresher's resume lists far more skills than any one job needs.
-SKILLS_FOR_FULL_MARK = 5
+PARTS = ("required_skills", "experience", "semantic", "location", "education")
 
-# Titles that state the level themselves. A posting may give no experience
-# field at all and still say plainly in its title that it is not for a fresher.
+# Titles that state the level themselves. A posting may give no years at all
+# and still say plainly in its title that it is not for a fresher.
 SENIOR_TITLE_RE = re.compile(
-    r"\b(?:senior|sr\.?|principal|staff|lead|head|director|vp|manager|architect|"
-    r"ii|iii|iv|[3-9]\+\s*years?)\b", re.I)
-
-WEIGHTS = {"skills": 0.40, "role": 0.20, "location": 0.20, "experience": 0.15, "job_type": 0.05}
-
-# A score is an average over the parts that could be judged, so a job is never
-# marked down for what its posting left out. The other side of that is this
-# guard: when less than half the weight could be judged, one part alone is
-# carrying the score, and it is capped rather than reported as a near-perfect
-# match. The cap is named in the reasons, so it is never silent.
-MIN_JUDGED_WEIGHT = 0.5
-CAP_WITHOUT_ENOUGH_EVIDENCE = 70
+    r"\b(?:senior|sr\.?|principal|staff|lead|head of|director|vp|architect|"
+    r"manager|ii|iii|iv)\b", re.I)
 
 
 @dataclass
-class Component:
+class Part:
     """One part of the score. `score` is None when it cannot be judged."""
 
     name: str
     score: float | None
     detail: str
-    evidence: list[str] = field(default_factory=list)
+    evidence: list[dict] = field(default_factory=list)
 
 
 @dataclass
 class MatchResult:
-    score: int                      # 0-100, over the parts that could be judged
-    confidence: str                 # high / medium / low
-    location_match: str             # confirmed / company_only / none / unknown
-    components: list[Component]
-    missing: list[str]              # what the posting or profile did not say
+    score: int
+    confidence: str
+    location_match: str          # confirmed / company_only / none / unknown
+    location_fit: str
+    experience_fit: str
+    matching_skills: list[dict]
+    missing_skills: list[dict]
+    related_skills: list[dict]
+    summary: str
+    parts: list[Part]
+    missing: list[str]
+    semantic_similarity: float | None
+    weights: dict[str, int]
+    capped_by_experience: bool = False
 
     def as_row(self) -> dict:
         return {
             "score": self.score,
             "confidence": self.confidence,
             "location_match": self.location_match,
+            "location_fit": self.location_fit,
+            "experience_fit": self.experience_fit,
+            "matching_skills": self.matching_skills,
+            "missing_skills": self.missing_skills,
+            "related_skills": self.related_skills,
+            "summary": self.summary,
+            "semantic_similarity": self.semantic_similarity,
+            "weights": self.weights,
             "missing_information": self.missing,
-            "reasons": [{"part": c.name, "score": c.score, "detail": c.detail,
-                         "evidence": c.evidence[:10]} for c in self.components],
+            "reasons": [{"part": p.name, "score": p.score, "detail": p.detail,
+                         "evidence": p.evidence[:12]} for p in self.parts],
         }
 
 
-# ------------------------------------------------------------------ helpers
+def weights_from(settings: Settings) -> dict[str, int]:
+    return {
+        "required_skills": settings.matching_weight_required_skills,
+        "experience": settings.matching_weight_experience,
+        "semantic": settings.matching_weight_semantic,
+        "location": settings.matching_weight_location,
+        "education": settings.matching_weight_education,
+    }
+
+
+# ------------------------------------------------------------ the profile
+@dataclass
+class Profile:
+    """Only confirmed or user-entered items, plus the user's own preferences."""
+
+    skills: dict[str, dict]            # canonical skill -> the profile item it came from
+    raw_skills: list[dict]
+    degrees: list[dict]
+    years: float | None
+    years_source: str | None
+    preferences: dict
+
+    @property
+    def wanted_cities(self) -> set[str]:
+        out: set[str] = set()
+        typed = [_norm(v) for v in (self.preferences.get("locations") or [])]
+        for key, words in CITY_WORDS.items():
+            if any(any(_has_word(value, word) for word in words) for value in typed):
+                out.add(key)
+        if "remote" in (self.preferences.get("work_modes") or []):
+            out.add("remote_india")
+        return out
+
+
+def build_profile(items: list[dict], preferences: dict) -> Profile:
+    """Reads a profile from items the user has confirmed or entered.
+
+    Only `data` fields that describe ability are read. The institution a
+    person attended is never read: its standing must not affect a score.
+    """
+    skills: dict[str, dict] = {}
+    raw: list[dict] = []
+    degrees: list[dict] = []
+    for item in items:
+        data = item.get("data") or {}
+        category = item.get("category")
+        if category == "skill":
+            name = str(data.get("name") or "").strip()
+            if not name:
+                continue
+            raw.append({"name": name, "profile_item_id": item.get("id")})
+            known = skill_vocab.canonical(name)
+            if known:
+                skills.setdefault(known, {"name": known, "as_written": name,
+                                          "profile_item_id": item.get("id")})
+        elif category == "project":
+            for technology in data.get("technologies") or []:
+                name = str(technology).strip()
+                known = skill_vocab.canonical(name)
+                if known:
+                    skills.setdefault(known, {"name": known, "as_written": name,
+                                              "profile_item_id": item.get("id")})
+        elif category == "education":
+            degree = str(data.get("degree") or "").strip()
+            field_of_study = str(data.get("field_of_study") or "").strip()
+            if degree or field_of_study:
+                degrees.append({"degree": degree, "field_of_study": field_of_study,
+                                "profile_item_id": item.get("id")})
+
+    years, source = _years_from(items, preferences)
+    return Profile(skills=skills, raw_skills=raw, degrees=degrees, years=years,
+                   years_source=source, preferences=preferences or {})
+
+
+def _years_from(items: list[dict], preferences: dict) -> tuple[float | None, str | None]:
+    """What the user says about their own experience.
+
+    Their stated level is taken first, because they set it themselves. With no
+    level set, a profile holding no paid experience is read as fresher.
+    """
+    level = (preferences or {}).get("experience_level")
+    if level in LEVEL_YEARS:
+        return LEVEL_YEARS[level], f"you said your experience is {level}"
+    jobs = [i for i in items if i.get("category") == "experience"]
+    if not jobs:
+        internships = [i for i in items if i.get("category") == "internship"]
+        if internships:
+            return 0.0, "your profile shows internships but no paid roles"
+        return None, None
+    return None, None
+
+
+# --------------------------------------------------------------- the parts
 def _norm(text: str) -> str:
     return re.sub(r"\s+", " ", (text or "")).strip().casefold()
 
 
-def _mentions(haystack: str, needle: str) -> bool:
-    """Whole-word match that survives C++, C#, .NET and Node.js."""
-    needle = needle.strip()
+def _has_word(haystack: str, needle: str) -> bool:
     if len(needle) < 2:
         return False
     pattern = re.escape(needle.casefold()).replace(r"\ ", r"\s+")
-    left = r"(?<![0-9a-z])" if needle[0].isalnum() else ""
-    right = r"(?![0-9a-z])" if needle[-1].isalnum() else ""
-    return re.search(left + pattern + right, haystack) is not None
+    return re.search(rf"(?<![0-9a-z]){pattern}(?![0-9a-z])", haystack) is not None
 
 
-def profile_skills(items: list[dict]) -> list[str]:
-    """Skill names the user really has: skill items, plus the technologies
-    they listed on their own projects."""
-    names: list[str] = []
-    seen: set[str] = set()
-    for item in items:
-        data = item.get("data") or {}
-        values: list[str] = []
-        if item.get("category") == "skill":
-            values = [str(data.get("name") or "")]
-        elif item.get("category") == "project":
-            values = [str(v) for v in (data.get("technologies") or [])]
-        for value in values:
-            key = _norm(value)
-            if key and key not in seen and len(key) <= 60:
-                seen.add(key)
-                names.append(value.strip())
-    return names
+def _skills_part(requirements: dict, profile: Profile) -> tuple[Part, list[dict], list[dict], list[dict]]:
+    """Compares what the posting requires with what the profile really holds.
 
-
-def profile_roles(items: list[dict]) -> list[str]:
-    roles: list[str] = []
-    for item in items:
-        data = item.get("data") or {}
-        if item.get("category") in ("experience", "internship"):
-            role = str(data.get("role") or "").strip()
-            if role:
-                roles.append(role)
-    return roles
-
-
-# --------------------------------------------------------------- components
-def _skills_component(job: dict, skills: list[str]) -> Component:
-    text = _norm(f"{job.get('title') or ''} {job.get('description') or ''} "
-                 f"{job.get('department') or ''}")
-    if not skills:
-        return Component("skills", None, "No skills on your profile yet.")
-    if len(_norm(job.get("description") or "")) < MIN_DESCRIPTION_CHARS:
-        return Component("skills", None, f"The posting's requirements are {NOT_MENTIONED}.")
-    hit = [s for s in skills if _mentions(text, s)]
-    score = min(1.0, len(hit) / SKILLS_FOR_FULL_MARK)
-    if not hit:
-        return Component("skills", 0.0, "None of your skills appear in this posting.")
-    return Component("skills", score,
-                     f"{len(hit)} of your skills appear in this posting.", hit)
-
-
-def _role_component(job: dict, wanted: list[str], past: list[str]) -> Component:
-    title = _norm(job.get("title") or "")
-    if not title:
-        return Component("role", None, f"The job title is {NOT_MENTIONED}.")
-    hit = [r for r in wanted if _mentions(title, r)]
-    if hit:
-        return Component("role", 1.0, "The title matches a role you asked for.", hit)
-    near = [r for r in past if _mentions(title, r)]
-    if near:
-        return Component("role", 0.6, "The title matches a role on your resume.", near)
-    if not wanted and not past:
-        return Component("role", None, "You have not said which roles you want.")
-    return Component("role", 0.0, "The title does not match the roles you asked for.")
-
-
-def _location_component(job: dict, wanted_cities: set[str]) -> tuple[Component, str]:
-    """Returns the component and the location_match kind.
-
-    A posting that named no location can never be a full match: the city came
-    from the company record, so it scores half at most and is reported as
-    `company_only`.
+    A requirement counts as met only by the skill itself. A skill in the same
+    family is reported under `related` and earns nothing.
     """
-    cities = [c for c in (job.get("cities") or [])]
-    confirmed = bool(job.get("location_confirmed", True))
-    if not cities:
-        return Component("location", None, f"The job location is {NOT_MENTIONED}."), "unknown"
-    pretty = ", ".join(c.replace("_", " ") for c in cities)
-    if not wanted_cities:
-        return Component("location", None, "You have not said where you want to work."), "unknown"
-    overlap = [c for c in cities if c in wanted_cities]
-    if not overlap:
-        return Component("location", 0.0, f"This job is in {pretty}, not where you asked."), "none"
-    if confirmed:
-        return Component("location", 1.0, f"This job is in {pretty}.", overlap), "confirmed"
-    where = overlap[0].replace("_", " ").title()
-    return (Component("location", 0.5,
-                      f"{where} company, job location {NOT_MENTIONED}.", overlap),
-            "company_only")
+    required = requirements.get("required_skills") or []
+    if not required:
+        return (Part("required_skills", None, f"The skills needed are {NOT_MENTIONED}."), [], [], [])
+    if not profile.skills and not profile.raw_skills:
+        return (Part("required_skills", None, "Your profile lists no skills yet."), [], [], [])
 
+    matching: list[dict] = []
+    missing: list[dict] = []
+    related: list[dict] = []
+    for entry in required:
+        name = str(entry.get("name") or "").strip()
+        quote = entry.get("source_text")
+        known = skill_vocab.canonical(name) or name
+        have = profile.skills.get(known)
+        if have:
+            matching.append({"name": known, "as_written": have["as_written"],
+                             "profile_item_id": have["profile_item_id"], "source_text": quote})
+            continue
+        near = sorted(s for s in skill_vocab.related_to(known) if s in profile.skills)
+        if near:
+            related.append({"name": known, "you_have": near, "source_text": quote,
+                            "profile_item_id": profile.skills[near[0]]["profile_item_id"]})
+        missing.append({"name": known, "source_text": quote})
 
-def _experience_component(job: dict, level: str | None, items: list[dict]) -> Component:
-    job_level = job.get("experience_level")
-    fresher = level in ("fresher", "0-1") or (
-        level is None and not any(i.get("category") == "experience" for i in items))
-    title = job.get("title") or ""
-    if not job_level and fresher and SENIOR_TITLE_RE.search(title):
-        # The posting named no experience field, but its own title says this is
-        # a senior role, so this is known - not missing.
-        word = SENIOR_TITLE_RE.search(title).group(0)
-        return Component("experience", 0.1,
-                         "The title says this is a senior role, and you asked for fresher work.",
-                         [word])
-    if not job_level:
-        return Component("experience", None, f"The experience needed is {NOT_MENTIONED}.")
-    if not fresher:
-        return Component("experience", 0.3,
-                         f"This is a {job_level} role; you asked for {level}.")
-    return Component("experience", 1.0, f"This is a {job_level} role, which fits you.",
-                     [job.get("experience_evidence") or job_level])
-
-
-def _job_type_component(job: dict, job_types: list[str]) -> Component:
-    if not job_types:
-        return Component("job_type", None, "You have not said which job types you want.")
-    job_level = job.get("experience_level")
-    employment = _norm(job.get("employment_type") or "")
-    if job_level == "internship" or "intern" in employment:
-        kind = "internship"
-    elif employment:
-        kind = employment.replace(" ", "_")
+    met = len(matching)
+    score = met / len(required)
+    if met == 0:
+        detail = f"None of the {len(required)} skills this posting asks for are on your profile."
     else:
-        return Component("job_type", None, f"The job type is {NOT_MENTIONED}.")
-    if kind in job_types:
-        return Component("job_type", 1.0, f"This is {kind.replace('_', ' ')} work, as you asked.")
-    return Component("job_type", 0.0, f"This is {kind.replace('_', ' ')} work.")
+        detail = f"{met} of the {len(required)} skills this posting asks for are on your profile."
+    if related:
+        detail += f" {len(related)} more are related to skills you have, which is not the same thing."
+    return Part("required_skills", score, detail, matching), matching, missing, related
+
+
+def _experience_part(job: dict, requirements: dict, profile: Profile,
+                     settings: Settings) -> tuple[Part, str, bool]:
+    """How the years the posting asks for sit against the user's own.
+
+    Returns the part, a short fit label, and whether the gap is clear enough
+    to hold the whole score down.
+    """
+    low = requirements.get("min_years")
+    high = requirements.get("max_years")
+    quote = requirements.get("experience_source_text")
+    level = job.get("experience_level")
+    evidence = [{"source_text": quote}] if quote else []
+
+    if profile.years is None:
+        return (Part("experience", None, "Your profile does not say how much experience you have."),
+                NOT_MENTIONED, False)
+
+    # A posting with no years can still name its level in its own title. For
+    # someone asking for fresher work that is known, not missing.
+    senior = SENIOR_TITLE_RE.search(job.get("title") or "")
+    if low is None and high is None and not level and senior and profile.years <= 1:
+        return (Part("experience", 0.0,
+                     "The title says this is a senior role, and you asked for fresher work.",
+                     [{"source_text": senior.group(0)}]),
+                f"the title says {senior.group(0).lower()}; you asked for fresher work", True)
+
+    if low is None and high is None and not level:
+        return Part("experience", None, f"The experience needed is {NOT_MENTIONED}."), NOT_MENTIONED, False
+
+    if low is None and level in ("fresher", "internship"):
+        low, high = 0.0, 1.0
+        evidence = [{"source_text": job.get("experience_evidence") or level}]
+
+    low = 0.0 if low is None else low
+    gap = low - profile.years
+    if gap >= settings.matching_experience_gap_years:
+        wanted = f"{low:g}+ years" if high is None else f"{low:g}-{high:g} years"
+        return (Part("experience", 0.0,
+                     f"This posting asks for {wanted}, more than your {profile.years:g}.", evidence),
+                f"asks for {wanted}; you have about {profile.years:g}", True)
+    if gap > 0:
+        return (Part("experience", 0.5,
+                     f"This posting asks for a little more experience than your {profile.years:g} years.",
+                     evidence), "slightly above your experience", False)
+    if high is not None and profile.years > high + settings.matching_experience_gap_years:
+        return (Part("experience", 0.5,
+                     f"This posting is aimed at up to {high:g} years; you have more.", evidence),
+                f"aimed at up to {high:g} years", False)
+    wanted = "a fresher" if low == 0 else f"{low:g}+ years"
+    return Part("experience", 1.0, f"This posting is open to {wanted}, which fits you.", evidence), "fits", False
+
+
+def _semantic_part(similarity: float | None) -> Part:
+    if similarity is None:
+        return Part("semantic", None, "There is not enough text to compare the work itself.")
+    # Cosine runs about 0.3-0.9 for English text from the same model, so the
+    # useful band is stretched over the whole 0-1 range.
+    score = max(0.0, min(1.0, (similarity - 0.3) / 0.55))
+    if score >= 0.7:
+        detail = "The work described is close to what your profile describes."
+    elif score >= 0.4:
+        detail = "The work described overlaps with your profile in part."
+    else:
+        detail = "The work described is some way from what your profile describes."
+    return Part("semantic", score, detail, [{"similarity": round(similarity, 3)}])
+
+
+def _location_part(job: dict, profile: Profile) -> tuple[Part, str, str]:
+    """Location and work mode together. A posting that named no location is at
+    most a partial match, whatever its company's address says."""
+    cities = list(job.get("cities") or [])
+    confirmed = bool(job.get("location_confirmed", True))
+    wanted = profile.wanted_cities
+    modes = list(profile.preferences.get("work_modes") or [])
+
+    if not cities:
+        return Part("location", None, f"The job location is {NOT_MENTIONED}."), "unknown", NOT_MENTIONED
+    if not wanted:
+        return (Part("location", None, "You have not said where you want to work."),
+                "unknown", NOT_MENTIONED)
+
+    overlap = [c for c in cities if c in wanted]
+    pretty = ", ".join(c.replace("_", " ") for c in cities)
+    if not overlap:
+        return (Part("location", 0.0, f"This job is in {pretty}, not where you asked."),
+                "none", f"in {pretty}, not where you asked")
+
+    mode_ok = True
+    if job.get("is_remote") and modes and "remote" not in modes:
+        mode_ok = False
+    if not job.get("is_remote") and modes and modes == ["remote"]:
+        mode_ok = False
+
+    if not confirmed:
+        where = overlap[0].replace("_", " ").title()
+        label = f"{where} company, job location {NOT_MENTIONED}"
+        return (Part("location", 0.5, f"{label}.", [{"cities": overlap}]), "company_only", label)
+    if not mode_ok:
+        return (Part("location", 0.5, f"This job is in {pretty}, but not the work mode you asked for.",
+                     [{"cities": overlap}]), "confirmed", f"in {pretty}, different work mode")
+    return (Part("location", 1.0, f"This job is in {pretty}, where you asked.", [{"cities": overlap}]),
+            "confirmed", f"in {pretty}")
+
+
+def _education_part(job: dict, requirements: dict, profile: Profile) -> Part:
+    """Education and job type together: both are pass-or-not details rather
+    than a scale."""
+    wanted_degrees = requirements.get("education") or []
+    job_types = list(profile.preferences.get("job_types") or [])
+    level = job.get("experience_level")
+    employment = _norm(job.get("employment_type") or "")
+
+    scores: list[float] = []
+    evidence: list[dict] = []
+    details: list[str] = []
+
+    if wanted_degrees and profile.degrees:
+        mine = " ".join(f"{d['degree']} {d['field_of_study']}" for d in profile.degrees).casefold()
+        hit = [d for d in wanted_degrees
+               if _has_word(mine, _norm(d["name"])) or "graduate" in _norm(d["name"])]
+        scores.append(1.0 if hit else 0.0)
+        if hit:
+            details.append(f"Your {profile.degrees[0]['degree'] or 'degree'} meets what it asks for.")
+            evidence.append({"name": hit[0]["name"], "source_text": hit[0].get("source_text"),
+                             "profile_item_id": profile.degrees[0]["profile_item_id"]})
+        else:
+            details.append(f"It asks for {wanted_degrees[0]['name']}, which your profile does not show.")
+            evidence.append({"name": wanted_degrees[0]["name"],
+                             "source_text": wanted_degrees[0].get("source_text")})
+
+    if job_types:
+        kind = "internship" if (level == "internship" or "intern" in employment) else (
+            employment.replace(" ", "_") or None)
+        if kind:
+            scores.append(1.0 if kind in job_types else 0.0)
+            details.append(f"This is {kind.replace('_', ' ')} work"
+                           + (", as you asked." if kind in job_types else ", which you did not ask for."))
+
+    if not scores:
+        return Part("education", None, f"Education and job type are {NOT_MENTIONED}.")
+    return Part("education", sum(scores) / len(scores), " ".join(details), evidence)
 
 
 # -------------------------------------------------------------------- score
-def wanted_cities(preferences: dict) -> set[str]:
-    """City keys from what the user typed, plus remote-India when they said
-    they are happy to work remotely."""
-    out: set[str] = set()
-    typed = [_norm(v) for v in (preferences.get("locations") or [])]
-    for key, words in CITY_WORDS.items():
-        if any(any(_mentions(value, word) for word in words) for value in typed):
-            out.add(key)
-    if "remote" in (preferences.get("work_modes") or []):
-        out.add("remote_india")
-    return out
+def _summary(result_parts: list[Part], matching: list[dict], missing: list[dict],
+             location_fit: str, experience_fit: str) -> str:
+    bits: list[str] = []
+    if matching:
+        bits.append("you have " + ", ".join(s["name"] for s in matching[:3])
+                    + (f" and {len(matching) - 3} more of its skills" if len(matching) > 3 else ""))
+    if missing:
+        bits.append("it also asks for " + ", ".join(s["name"] for s in missing[:3]))
+    if experience_fit not in (NOT_MENTIONED, "fits"):
+        bits.append(f"experience {experience_fit}")
+    if location_fit not in (NOT_MENTIONED,):
+        bits.append(location_fit)
+    if not bits:
+        return "Too little is stated in this posting to say much about the fit."
+    return (bits[0][0].upper() + bits[0][1:] + ("; " + "; ".join(bits[1:]) if len(bits) > 1 else "")) + "."
 
 
-def match_job(job: dict, items: list[dict], preferences: dict) -> MatchResult:
-    skills = profile_skills(items)
-    location, location_match = _location_component(job, wanted_cities(preferences))
-    components = [
-        _skills_component(job, skills),
-        _role_component(job, [r for r in (preferences.get("roles") or []) if r], profile_roles(items)),
-        location,
-        _experience_component(job, preferences.get("experience_level"), items),
-        _job_type_component(job, list(preferences.get("job_types") or [])),
-    ]
+def score_job(job: dict, requirements: dict, profile: Profile, similarity: float | None,
+              settings: Settings) -> MatchResult:
+    weights = weights_from(settings)
+    skills_part, matching, missing, related = _skills_part(requirements, profile)
+    experience_part, experience_fit, clear_gap = _experience_part(job, requirements, profile, settings)
+    location_part, location_match, location_fit = _location_part(job, profile)
+    parts = [skills_part, experience_part, _semantic_part(similarity), location_part,
+             _education_part(job, requirements, profile)]
 
-    judged = [c for c in components if c.score is not None]
-    weight = sum(WEIGHTS[c.name] for c in judged)
-    score = round(100 * sum(WEIGHTS[c.name] * (c.score or 0) for c in judged) / weight) if weight else 0
+    judged = [p for p in parts if p.score is not None]
+    total = sum(weights[p.name] for p in judged)
+    # The weights add up to 100, so dividing by the weight actually judged
+    # gives a 0-1 average: the parts left out move their weight to the rest.
+    score = round(100 * sum(weights[p.name] * (p.score or 0) for p in judged) / total) if total else 0
 
-    missing = [c.detail for c in components if c.score is None]
-    if weight < MIN_JUDGED_WEIGHT and score > CAP_WITHOUT_ENOUGH_EVIDENCE:
-        score = CAP_WITHOUT_ENOUGH_EVIDENCE
-        missing.append("Too little is stated to score this job any higher.")
+    missing_info = [p.detail for p in parts if p.score is None]
     if location_match == "company_only":
-        # Known, but only at the company level: say so in the missing list too,
-        # so the number is never read as a confirmed Pune match.
-        missing.append(f"The job location is {NOT_MENTIONED} on the posting.")
+        missing_info.append(f"The job location is {NOT_MENTIONED} on the posting.")
 
-    # Confidence follows how much of the score could actually be judged, and a
-    # location that is only known from the company keeps it below high.
-    if weight >= 0.85:
+    capped = False
+    if clear_gap and score > settings.matching_experience_mismatch_cap:
+        score = settings.matching_experience_mismatch_cap
+        missing_info.append("The experience gap holds this score down, however well the rest fits.")
+        capped = True
+
+    # The skills a posting asks for are the largest part of the score. When the
+    # posting never says, the rest of it is carrying everything, so the score
+    # is held back rather than presented as a strong match. The cap is named
+    # here instead of being applied quietly.
+    if skills_part.score is None and score > settings.matching_unknown_requirements_cap:
+        score = settings.matching_unknown_requirements_cap
+        missing_info.append(
+            "This posting does not say what skills it wants, so the score cannot go higher.")
+    else:
+        # It named only one or two skills: matching them is real, but it is
+        # thin evidence of a strong fit, so the score is held back and says so.
+        named = len(requirements.get("required_skills") or [])
+        if 0 < named < settings.matching_min_requirements_for_full \
+                and score > settings.matching_thin_requirements_cap:
+            score = settings.matching_thin_requirements_cap
+            missing_info.append(
+                f"This posting names only {named} skill{'s' if named > 1 else ''}, "
+                "which is too little to score it any higher.")
+
+    share = total / sum(weights.values()) if sum(weights.values()) else 0
+    if share >= 0.85:
         confidence = "high"
-    elif weight >= 0.55:
+    elif share >= 0.55:
         confidence = "medium"
     else:
         confidence = "low"
-    if location_match == "company_only" and confidence == "high":
-        confidence = "medium"
-    elif location_match == "company_only" and confidence == "medium":
-        confidence = "low"
+    if location_match == "company_only":
+        confidence = {"high": "medium", "medium": "low", "low": "low"}[confidence]
 
-    return MatchResult(score=score, confidence=confidence, location_match=location_match,
-                       components=components, missing=missing)
+    return MatchResult(
+        score=score, confidence=confidence, location_match=location_match, location_fit=location_fit,
+        experience_fit=experience_fit, matching_skills=matching, missing_skills=missing,
+        related_skills=related,
+        summary=_summary(parts, matching, missing, location_fit, experience_fit),
+        parts=parts, missing=missing_info, semantic_similarity=similarity,
+        weights=weights, capped_by_experience=capped)

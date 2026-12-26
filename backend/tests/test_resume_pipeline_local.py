@@ -9,6 +9,7 @@ import hashlib
 import io
 import json
 import logging
+import uuid
 
 import httpx
 import pytest
@@ -17,6 +18,7 @@ from fastapi.testclient import TestClient
 import app.core.security as security
 from app.core.config import Settings, get_settings
 from app.core.logging import JsonFormatter
+from app.core.supabase_client import get_service_client
 from app.llm.provider import LLMError
 from app.main import app
 from app.resumes import processing
@@ -88,8 +90,21 @@ def upload_sample(api, u: User, sample: str) -> dict:
     return response.json()
 
 
+# Every run of this module gets its own usage counters, so the shared daily
+# AI budgets are not spent by testing. Without this the counters add up across
+# runs and a later run is refused for reaching a real daily limit.
+USAGE_NAMESPACE = f"test-{uuid.uuid4().hex[:8]}:"
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _clean_usage():
+    yield
+    get_service_client().table("service_usage").delete() \
+        .like("kind", f"{USAGE_NAMESPACE}%").execute()
+
+
 def settings(**overrides) -> Settings:
-    return get_settings().model_copy(update=overrides)
+    return get_settings().model_copy(update={"usage_namespace": USAGE_NAMESPACE, **overrides})
 
 
 def run_worker(llm=None, *, no_llm: bool = False, **overrides) -> int:

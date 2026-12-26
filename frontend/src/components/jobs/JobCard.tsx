@@ -63,6 +63,16 @@ export function JobCard({ job, onToggleSave, onDelete }: JobCardProps) {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-1 text-xs">
+          {job.match_score !== null && (
+            <a
+              href="/matches"
+              className="rounded bg-blue-100 px-2 py-0.5 font-medium text-blue-800"
+              title="How well this posting lines up with your profile. Not a chance of being selected."
+              data-testid="job-match-score"
+            >
+              Match {Math.round(job.match_score)}
+            </a>
+          )}
           {job.status === "closed" && <span className="rounded bg-slate-200 px-2 py-0.5 text-slate-700">Closed</span>}
           {job.experience_level === "internship" && (
             <span className="rounded bg-emerald-100 px-2 py-0.5 text-emerald-800" title={job.experience_evidence ?? ""}>Internship</span>

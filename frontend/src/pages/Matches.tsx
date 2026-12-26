@@ -7,32 +7,33 @@ import { MatchCard } from "../components/matching/MatchCard";
 
 const PAGE = 25;
 
-const CONFIDENCE_HELP: Record<string, string> = {
-  high: "Nearly everything needed to judge this job was stated.",
-  medium: "Some of what was needed is not stated.",
-  low: "Too little is stated to be sure.",
-};
-
 export function Matches() {
   const [matches, setMatches] = useState<JobMatch[] | null>(null);
   const [summary, setSummary] = useState<MatchRunSummary | null>(null);
   const [minScore, setMinScore] = useState(40);
   const [confidence, setConfidence] = useState("");
   const [locationMatch, setLocationMatch] = useState("");
+  const [sort, setSort] = useState<"match" | "recent">("match");
+  const [showNotInterested, setShowNotInterested] = useState(false);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    const search = new URLSearchParams({ min_score: String(minScore), limit: String(PAGE) });
+    const search = new URLSearchParams({
+      min_score: String(minScore),
+      limit: String(PAGE),
+      sort,
+    });
     if (confidence) search.set("confidence", confidence);
     if (locationMatch) search.set("location_match", locationMatch);
+    if (showNotInterested) search.set("include_not_interested", "true");
     try {
       setMatches(await apiFetch<JobMatch[]>(`/matching/matches?${search.toString()}`));
       setError(null);
     } catch (err) {
       setError((err as Error).message);
     }
-  }, [minScore, confidence, locationMatch]);
+  }, [minScore, confidence, locationMatch, sort, showNotInterested]);
 
   useEffect(() => {
     void load();
@@ -51,6 +52,11 @@ export function Matches() {
     }
   }
 
+  async function setNotInterested(jobId: string, value: boolean) {
+    await apiFetch(`/matching/not-interested/${jobId}`, { method: value ? "POST" : "DELETE" });
+    await load();
+  }
+
   const select = "mt-1 w-full rounded border border-slate-300 px-2 py-1.5 text-sm";
 
   return (
@@ -58,10 +64,11 @@ export function Matches() {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold text-slate-900">Matches</h1>
-          <p className="text-sm text-slate-600">
-            Open jobs scored against your profile and preferences. Every reason points at something
-            written in your profile or in the posting; anything a posting leaves out is shown as not
-            mentioned and lowers the confidence.
+          <p className="max-w-2xl text-sm text-slate-600">
+            Open jobs scored against the profile details you have confirmed and your job preferences.
+            Every reason points at something written on your profile or in the posting. A score is how
+            well a posting lines up with your profile &mdash; <strong>not</strong> a chance of being
+            selected.
           </p>
         </div>
         <button
@@ -75,28 +82,35 @@ export function Matches() {
       </div>
 
       {summary && (
-        <p className="rounded border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
-          Scored {summary.jobs_scored} open jobs. Confidence: {summary.confidence.high} high,{" "}
-          {summary.confidence.medium} medium, {summary.confidence.low} low.{" "}
+        <div className="space-y-1 rounded border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
+          <p>
+            Scored {summary.jobs_scored} of {summary.jobs_considered} open jobs in {summary.seconds}s
+            ({summary.jobs_filtered_out} ruled out by your filters). Confidence:{" "}
+            {summary.confidence.high} high, {summary.confidence.medium} medium, {summary.confidence.low} low.
+          </p>
+          <p className="text-xs text-slate-500">
+            {summary.shortlisted} shortlisted for a full read &mdash; {summary.read_by_llm} read by AI,{" "}
+            {summary.read_from_cache} from cache, {summary.read_by_code} by code.{" "}
+            {summary.jobs_embedded} job{summary.jobs_embedded === 1 ? "" : "s"} newly compared with{" "}
+            {summary.embedding_model}.
+          </p>
+          {summary.budget_stopped && (
+            <p className="text-amber-700">
+              The daily AI budget ran out, so some postings were read by code alone. Scores for those are
+              based on less, and say so.
+            </p>
+          )}
           {summary.location_match.company_only > 0 && (
-            <span className="text-amber-700">
-              {summary.location_match.company_only} are at a company in a city you want, but their posting did not
-              mention a location, so they count as a partial location match only.
-            </span>
+            <p className="text-amber-700">
+              {summary.location_match.company_only} are at a company in a city you want, but their posting
+              did not mention a location, so they count as a partial location match only.
+            </p>
           )}
-          {!summary.has_preferences && (
-            <>
-              {" "}
-              <Link className="text-blue-700 hover:underline" to="/profile">
-                Set your job preferences
-              </Link>{" "}
-              to improve these scores.
-            </>
-          )}
-        </p>
+        </div>
       )}
 
-      <form className="grid gap-3 sm:grid-cols-3" onSubmit={(e) => e.preventDefault()} aria-label="Filter matches">
+      <form className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4" onSubmit={(e) => e.preventDefault()}
+            aria-label="Filter matches">
         <label className="text-xs font-medium text-slate-600">
           Minimum score
           <select className={select} value={minScore} onChange={(e) => setMinScore(Number(e.target.value))}>
@@ -107,10 +121,17 @@ export function Matches() {
           </select>
         </label>
         <label className="text-xs font-medium text-slate-600">
+          Sort by
+          <select className={select} value={sort} onChange={(e) => setSort(e.target.value as "match" | "recent")}>
+            <option value="match">Best match</option>
+            <option value="recent">Most recently scored</option>
+          </select>
+        </label>
+        <label className="text-xs font-medium text-slate-600">
           Confidence
           <select className={select} value={confidence} onChange={(e) => setConfidence(e.target.value)}>
             <option value="">Any</option>
-            <option value="high">High - {CONFIDENCE_HELP.high}</option>
+            <option value="high">High</option>
             <option value="medium">Medium</option>
             <option value="low">Low</option>
           </select>
@@ -123,6 +144,11 @@ export function Matches() {
             <option value="company_only">Company city only</option>
           </select>
         </label>
+        <label className="flex items-center gap-2 text-sm text-slate-700 sm:col-span-2">
+          <input type="checkbox" checked={showNotInterested}
+                 onChange={(e) => setShowNotInterested(e.target.checked)} />
+          Include jobs marked not interested
+        </label>
       </form>
 
       {error && <p role="alert" className="text-sm text-red-600">Could not load matches: {error}</p>}
@@ -132,12 +158,17 @@ export function Matches() {
       ) : matches.length === 0 ? (
         <EmptyState
           title="No matches yet"
-          description="Score the open jobs against your profile, or lower the minimum score. Adding your skills and job preferences on the Profile page makes the scores more useful."
+          description="Score the open jobs against your profile, or lower the minimum score. Matching uses only the profile details you have confirmed, so confirming your resume details and saving job preferences makes the scores far more useful."
+          action={
+            <Link className="text-blue-700 hover:underline" to="/profile">
+              Go to your profile
+            </Link>
+          }
         />
       ) : (
         <ul className="space-y-3">
           {matches.map((match) => (
-            <MatchCard key={match.id} match={match} />
+            <MatchCard key={match.id} match={match} onNotInterested={setNotInterested} />
           ))}
         </ul>
       )}

@@ -2,6 +2,8 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from app.matching.engine import SCORE_MEANING
+
 
 class MatchReason(BaseModel):
     """One part of the score. `score` is null when that part could not be
@@ -10,7 +12,31 @@ class MatchReason(BaseModel):
     part: str
     score: float | None = None
     detail: str
-    evidence: list[str] = []
+    evidence: list[dict] = []
+
+
+class MatchingSkill(BaseModel):
+    """A skill the posting asks for and the profile holds, linked to both."""
+
+    name: str
+    as_written: str | None = None
+    profile_item_id: str | None = None
+    source_text: str | None = None
+
+
+class MissingSkill(BaseModel):
+    name: str
+    source_text: str | None = None
+
+
+class RelatedSkill(BaseModel):
+    """A skill the posting asks for that is only *related* to one the user has.
+    It is never counted as the skill itself."""
+
+    name: str
+    you_have: list[str] = []
+    profile_item_id: str | None = None
+    source_text: str | None = None
 
 
 class JobMatch(BaseModel):
@@ -20,22 +46,45 @@ class JobMatch(BaseModel):
     score: float | None = None
     confidence: Literal["high", "medium", "low"] = "low"
     location_match: Literal["confirmed", "company_only", "none", "unknown"] = "unknown"
+    location_fit: str | None = None
+    experience_fit: str | None = None
+    matching_skills: list[MatchingSkill] = []
+    missing_skills: list[MissingSkill] = []
+    related_skills: list[RelatedSkill] = []
+    summary: str | None = None
+    semantic_similarity: float | None = None
+    weights: dict[str, int] = {}
     reasons: list[MatchReason] = []
     missing_information: list[str] = []
+    embedding_model: str | None = None
+    not_interested: bool = False
     computed_at: str | None = None
     created_at: str | None = None
+    score_meaning: str = SCORE_MEANING
 
 
 class MatchedJob(JobMatch):
-    """A match with the job it belongs to, for the Matches page."""
+    """A match with the job it belongs to, for the Matches and Jobs pages."""
 
     job: dict | None = None
 
 
 class MatchRunSummary(BaseModel):
+    jobs_considered: int
+    jobs_filtered_out: int
     jobs_scored: int
-    has_profile: bool
-    has_preferences: bool
+    shortlisted: int
+    read_by_llm: int
+    read_from_cache: int
+    read_by_code: int
+    llm_input_tokens: int
+    llm_output_tokens: int
+    jobs_embedded: int
+    profile_embedded: bool
+    budget_stopped: str | None = None
+    seconds: float
     confidence: dict[str, int]
     location_match: dict[str, int]
-    computed_at: str
+    embedding_model: str
+    weights: dict[str, int]
+    score_meaning: str = SCORE_MEANING

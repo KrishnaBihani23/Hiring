@@ -94,8 +94,42 @@ def requirement_reader(user_message: str) -> dict:
     }
 
 
+def profile_items_from(user_message: str) -> list[dict] | None:
+    """The items a document request listed, or None if this is not one."""
+    match = re.search(r"<<<PROFILE_START>>>\n(.*?)\n<<<PROFILE_END>>>", user_message, re.S)
+    if not match:
+        return None
+    import json
+
+    try:
+        return json.loads(match.group(1))
+    except Exception:
+        return []
+
+
+def document_writer(user_message: str) -> dict:
+    """Behaves like a careful model tailoring a profile: it only ever repeats
+    the words of the item it points at, so nothing is ever invented."""
+    items = profile_items_from(user_message) or []
+    pick = [i for i in items if i.get("kind") in ("experience", "internship", "project")] or items
+    lines = [{"item_id": i["id"], "section": i.get("kind") or "experience",
+              "text": str(i.get("text") or "")[:300]} for i in pick[:6]]
+    first = lines[0]["item_id"] if lines else ""
+    return {
+        "summary": lines[:1],
+        "lines": lines,
+        "cover_letter": lines[:3],
+        "answers": ([{"key": "relevant_experience", "item_ids": [first],
+                      "answer": str(pick[0].get("text") or "")[:200]}] if lines else []),
+    }
+
+
 def answer_for(user_message: str) -> dict:
     """Routes a request to the right fake reader by the markers it carries."""
+    if profile_items_from(user_message) is not None:
+        return document_writer(user_message)
+    if "<<<TITLES_START>>>" in user_message:
+        return {"roles": []}
     if job_text_from(user_message) is not None:
         return requirement_reader(user_message)
     return quote_extractor(user_message)

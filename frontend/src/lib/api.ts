@@ -61,3 +61,33 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
   }
   return (await response.json()) as T;
 }
+
+/** Downloads a file from the backend with the current token attached.
+ * Used for approved documents, which are served as attachments. */
+export async function apiFetchBlob(path: string): Promise<Blob> {
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+
+  const headers = new Headers();
+  if (session?.access_token) {
+    headers.set("Authorization", `Bearer ${session.access_token}`);
+  }
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, { headers });
+  } catch {
+    throw new ApiError(0, "Could not reach the server. Check your connection and try again.", null);
+  }
+  if (!response.ok) {
+    let body: unknown = null;
+    try {
+      body = await response.json();
+    } catch {
+      body = null;
+    }
+    const { message, detail } = messageFrom(body, response.status);
+    throw new ApiError(response.status, message, detail);
+  }
+  return await response.blob();
+}

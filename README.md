@@ -567,6 +567,68 @@ page can sort by best match, filter by a minimum match score, and hide jobs
 marked **not interested**. Marking a job not interested hides it everywhere
 until it is undone.
 
+## Tailored resumes, cover letters and answers
+
+`POST /documents` builds a draft from one job and the profile details the user
+has **confirmed or entered themselves**. The original resume is never touched,
+and nothing can be downloaded until the user has approved it.
+
+### What the model may and may not do
+
+The model may choose which items matter for the job, order them, and reword
+them. It may not add. Every line it returns names the profile item it came
+from, and `backend/app/documents/verify.py` checks the line against that
+item's own words and rejects it if it:
+
+* claims a skill the profile does not support,
+* uses a number, percentage, amount or mark that is not in the source item,
+* names a company, product or certification that is not in it, or
+* claims a span of experience the item does not say - in digits or in words
+  ("five years").
+
+A rejected line is not repaired or softened. The model is asked once more,
+and if that attempt also fails the item's **own wording** is used instead. The
+rejections are kept on the document and shown to the user with their reasons.
+
+Facts are never left to the model: names, companies, job titles, dates,
+degrees and marks are copied from the profile item by code, and those lines
+cannot be edited. Skills, education and certifications are always on the
+resume - a model may reword a degree, not leave it off.
+
+### What is never sent, and never guessed
+
+The person's **email, phone and address never go to the model**; they are
+added by code at the end. The job posting is given between markers and treated
+as data - an instruction hidden in a posting changes nothing, because any line
+that acts on it fails the same check.
+
+Salary, notice period, relocation, a start date, and why the person wants the
+job are **asked of the user**, never written for them. Skills the job asks for
+that the profile lacks are shown to the user and never written into the
+document.
+
+A cover letter may also name the role and the company from the posting itself,
+because those are facts about the job rather than claims about the person.
+
+### Versions and files
+
+Each document is its own row and its own pair of files. `POST
+/documents/{id}/approve` writes a **DOCX** (python-docx, MIT) and a **PDF**
+(ReportLab, BSD 3-clause) - one column, ordinary paragraphs, selectable text,
+with headings kept with the line that follows and long text wrapping onto more
+pages. Editing a document takes back its approval and deletes the files, so
+what is downloaded is always what was approved. Files live in a private
+`documents` bucket under the user's own folder, and every row is theirs by RLS.
+
+### Applying
+
+For a company with an official hiring address, the document carries a **draft
+email** the user can copy or open in their own mail app. Nothing is ever sent
+from the app, and there is no bulk option.
+
+Documents spend the **user** AI budget. When it is gone the request is refused
+with a message saying so, and the profile is left untouched.
+
 ## Testing
 
 Tests run against a **separate, throwaway Supabase stack** (project

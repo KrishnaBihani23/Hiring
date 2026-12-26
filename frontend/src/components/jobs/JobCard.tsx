@@ -115,6 +115,9 @@ export function JobCard({ job, onToggleSave, onDelete }: JobCardProps) {
             {job.is_mine ? "Open your link" : "Apply on the original site"}
           </a>
         )}
+        <a href={`/documents?job=${job.id}`} className="text-blue-700 hover:underline">
+          Tailor documents
+        </a>
         <button type="button" disabled={busy} onClick={() => void run(() => onToggleSave(job))}
           aria-pressed={job.is_saved} className="text-slate-700 hover:underline disabled:opacity-50">
           {job.is_saved ? "Saved ✓" : "Save"}

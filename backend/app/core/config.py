@@ -120,6 +120,11 @@ class Settings(BaseSettings):
     matching_thin_requirements_cap: int = 70
     # Background rescoring
     matching_worker_enabled: bool = True
+    # Tailored documents. They are work a signed-in person asked for, so they
+    # spend the user AI budget.
+    documents_llm_max_input_chars: int = 9000
+    documents_llm_max_output_tokens: int = 2500
+    documents_per_user_per_day: int = 20
     matching_queue_batch: int = 3
     matching_stale_after_seconds: int = 900
     matching_max_attempts: int = 3

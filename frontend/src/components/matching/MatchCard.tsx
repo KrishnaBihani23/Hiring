@@ -124,6 +124,9 @@ export function MatchCard({ match, onNotInterested }: Props) {
             Open the job posting
           </a>
         )}
+        <a className="text-blue-700 hover:underline" href={`/documents?job=${match.job_id}`}>
+          Tailor documents
+        </a>
         {onNotInterested && (
           <button type="button" className="text-slate-500 hover:underline"
                   onClick={() => onNotInterested(match.job_id, !match.not_interested)}>

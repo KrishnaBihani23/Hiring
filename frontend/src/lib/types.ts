@@ -189,11 +189,78 @@ export interface DiscoveryRun {
   finished_at: string | null;
 }
 
+export interface DocumentBlock {
+  text: string;
+  item_id: string | null;
+  category: string | null;
+  /** code: copied from the profile. reworded: by AI, checked against its source
+   *  item. original: the item's own words, used when a rewording was rejected.
+   *  user: written by you. */
+  origin: "code" | "reworded" | "original" | "user";
+  editable: boolean;
+  section: string | null;
+}
+
+export interface RejectedLine {
+  text: string;
+  item_id: string | null;
+  reasons: string[];
+}
+
+export interface DocumentMissingSkill {
+  name: string;
+  source_text: string | null;
+  kind: string | null;
+}
+
+export interface DocumentQuestion {
+  key: string;
+  question: string;
+  answer: string;
+  item_ids: string[];
+  origin: string;
+}
+
+export interface UserInput {
+  key: string;
+  question: string;
+  answer: string;
+}
+
+export interface EmailDraft {
+  to: string;
+  subject: string;
+  body: string;
+  source_url: string | null;
+  note: string | null;
+}
+
 export interface GeneratedDocument {
   id: string;
-  document_type: string;
+  user_id: string;
+  document_type: "resume" | "cover_letter" | "answers" | string;
   title: string | null;
+  job_id: string | null;
+  job_title: string | null;
+  company_name: string | null;
+  status: "draft" | "approved";
+  blocks: DocumentBlock[];
+  questions: DocumentQuestion[];
+  missing_skills: DocumentMissingSkill[];
+  rejected_lines: RejectedLine[];
+  needs_user_input: UserInput[];
+  hr_email: string | null;
+  email_draft: EmailDraft | null;
+  source_resume_id: string | null;
+  llm_model: string | null;
+  input_tokens: number;
+  output_tokens: number;
+  cost_usd: number;
+  approved_at: string | null;
+  docx_path: string | null;
+  pdf_path: string | null;
   created_at: string | null;
+  updated_at: string | null;
 }
 
 export interface Application {

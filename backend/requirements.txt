@@ -13,3 +13,7 @@ python-docx>=1.1.2
 # (BAAI/bge-small-en-v1.5, 384 dimensions, ~67 MB) is MIT licensed, which
 # allows commercial use. Nothing is sent anywhere to be embedded.
 fastembed>=0.4
+# PDF export for tailored documents. ReportLab's open-source toolkit is
+# BSD 3-clause, so commercial use is allowed. DOCX export uses python-docx
+# (MIT), already required above for reading resumes.
+reportlab>=4.0

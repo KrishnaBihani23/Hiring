@@ -27,14 +27,14 @@ from datetime import datetime, timezone
 
 from app.core.budget import JOBS, claim_llm_budget, consume
 from app.core.config import Settings
-from app.matching import embeddings, requirements as requirement_reader
+from app.matching import embeddings, requirements as requirement_reader, roles
 from app.matching.engine import Profile, build_profile, score_job
 
 logger = logging.getLogger("app.matching")
 
 JOB_COLUMNS = ("id,title,description,department,cities,location,location_confirmed,is_remote,"
                "employment_type,experience_level,experience_evidence,company_id,company_name,status,"
-               "owner_user_id,first_seen_at")
+               "owner_user_id,first_seen_at,role_family")
 
 # Jobs the user can see: shared, or pasted by them.
 EMBED_BATCH = 32
@@ -54,6 +54,10 @@ class ProfileNeedsReview(RuntimeError):
 
 @dataclass
 class RunStats:
+    roles_from_code: int = 0
+    roles_from_llm: int = 0
+    roles_from_cache: int = 0
+    roles_unknown: int = 0
     jobs_considered: int = 0
     jobs_filtered_out: int = 0
     jobs_scored: int = 0
@@ -69,6 +73,7 @@ class RunStats:
     seconds: float = 0.0
     confidence: dict = field(default_factory=dict)
     location_match: dict = field(default_factory=dict)
+    role_fit: dict = field(default_factory=dict)
 
 
 def _now() -> str:
@@ -158,6 +163,89 @@ def _as_vector(value) -> list[float]:
     if isinstance(value, str):
         return [float(x) for x in value.strip("[]").split(",") if x.strip()]
     return [float(x) for x in (value or [])]
+
+
+# ------------------------------------------------------------ role families
+def ensure_role_families(client, settings: Settings, jobs: list[dict], *, provider=None,
+                         stats: RunStats | None = None) -> None:
+    """Gives every job a role family, in place.
+
+    Code reads the clear titles. What is left is looked up in the shared cache,
+    and only then sent to the model - titles alone, in batches. Everything the
+    model answers is cached, so a wording is classified once for everybody.
+    """
+    todo: dict[str, list[dict]] = {}
+    for job in jobs:
+        if job.get("role_family"):
+            continue
+        family = roles.from_title(job.get("title") or "")
+        if family:
+            job["role_family"] = family
+            if stats:
+                stats.roles_from_code += 1
+        else:
+            todo.setdefault(roles.title_key(job.get("title") or ""), []).append(job)
+    todo.pop("", None)
+    if not todo:
+        _save_role_families(client, jobs)
+        return
+
+    keys = list(todo)
+    for start in range(0, len(keys), 200):
+        rows = client.table("role_families").select("title_key,family") \
+            .in_("title_key", keys[start:start + 200]).execute().data or []
+        for row in rows:
+            for job in todo.pop(row["title_key"], []):
+                job["role_family"] = row["family"]
+                if stats:
+                    stats.roles_from_cache += 1
+
+    if todo and provider is not None:
+        remaining = list(todo)
+        batches = remaining[:settings.matching_role_batch_size * settings.matching_role_batches_per_run]
+        for start in range(0, len(batches), settings.matching_role_batch_size):
+            batch = batches[start:start + settings.matching_role_batch_size]
+            titles = [todo[key][0].get("title") or "" for key in batch]
+            refused = claim_llm_budget(client, settings, JOBS, sum(len(x) for x in titles) // 4 + 200,
+                                       settings.matching_role_max_output_tokens)
+            if refused:
+                if stats:
+                    stats.budget_stopped = refused
+                break
+            answers = roles.classify_with_llm(titles, provider,
+                                              max_output_tokens=settings.matching_role_max_output_tokens)
+            if not answers:
+                break
+            saved = [{"title_key": key, "family": family, "source": "llm"}
+                     for key, family in answers.items()]
+            if saved:
+                client.table("role_families").upsert(saved, on_conflict="title_key").execute()
+            for key, family in answers.items():
+                for job in todo.pop(key, []):
+                    job["role_family"] = family
+                    if stats:
+                        stats.roles_from_llm += 1
+
+    # Anything still unplaced is marked so, never guessed.
+    for jobs_for_key in todo.values():
+        for job in jobs_for_key:
+            job["role_family"] = roles.UNKNOWN
+            if stats:
+                stats.roles_unknown += 1
+    _save_role_families(client, jobs)
+
+
+def _save_role_families(client, jobs: list[dict]) -> None:
+    """Writes the family onto the job rows that did not have one."""
+    rows = [{"id": job["id"], "role_family": job["role_family"]}
+            for job in jobs if job.get("role_family") and not job.get("_role_saved")]
+    for start in range(0, len(rows), 200):
+        batch = rows[start:start + 200]
+        for row in batch:
+            client.table("jobs").update({"role_family": row["role_family"]}).eq("id", row["id"]) \
+                .is_("role_family", "null").execute()
+    for job in jobs:
+        job["_role_saved"] = True
 
 
 # ---------------------------------------------------------------- filters
@@ -288,18 +376,23 @@ def run_for_user(client, settings: Settings, user_id: str, *, provider=None) -> 
     kept = [job for job in jobs if passes_filters(job, profile)]
     stats.jobs_filtered_out = len(jobs) - len(kept)
 
+    ensure_role_families(client, settings, kept, provider=provider, stats=stats)
+
     vectors, embedded_count = ensure_job_embeddings(client, kept, model_id)
     stats.jobs_embedded = embedded_count
 
     short = shortlist(kept, profile, vectors, profile_vector, settings.matching_shortlist_size)
-    short_ids = {job["id"] for job in short}
-    stats.shortlisted = len(short)
+    # Fresher and internship postings are read in full first, whatever the
+    # shortlist says: they are the ones this app is for.
+    entry_level = [job for job in kept if job.get("experience_level") in ("fresher", "internship")]
+    read_in_full = {job["id"] for job in entry_level} | {job["id"] for job in short}
+    stats.shortlisted = len(read_in_full)
 
     rows: list[dict] = []
     results = []
     for job in kept:
         reqs = requirements_for(client, settings, job,
-                                provider=provider if job["id"] in short_ids else None, stats=stats)
+                                provider=provider if job["id"] in read_in_full else None, stats=stats)
         similarity = None
         if profile_vector and vectors.get(job["id"]):
             similarity = embeddings.similarity(profile_vector, vectors[job["id"]])
@@ -317,6 +410,8 @@ def run_for_user(client, settings: Settings, user_id: str, *, provider=None) -> 
                         for level in ("high", "medium", "low")}
     stats.location_match = {kind: sum(1 for r in results if r.location_match == kind)
                             for kind in ("confirmed", "company_only", "none", "unknown")}
+    stats.role_fit = {kind: sum(1 for r in results if r.role_fit == kind)
+                      for kind in ("exact", "related", "unrelated", "unknown")}
     stats.seconds = round(time.perf_counter() - started, 2)
     logger.info("match_run_finished", extra={"count": stats.jobs_scored})
     return stats

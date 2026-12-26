@@ -23,6 +23,7 @@ import re
 from dataclasses import dataclass, field
 
 from app.core.config import Settings
+from app.matching import roles
 from app.matching import skills as skill_vocab
 
 NOT_MENTIONED = "not mentioned"
@@ -38,13 +39,28 @@ CITY_WORDS = {
     "remote_india": ("remote", "work from home", "wfh", "anywhere", "india"),
 }
 
-PARTS = ("required_skills", "experience", "semantic", "location", "education")
+PARTS = ("required_skills", "role", "semantic", "experience", "location", "education")
 
-# Titles that state the level themselves. A posting may give no years at all
-# and still say plainly in its title that it is not for a fresher.
-SENIOR_TITLE_RE = re.compile(
-    r"\b(?:senior|sr\.?|principal|staff|lead|head of|director|vp|architect|"
-    r"manager|ii|iii|iv)\b", re.I)
+# Levels a title states on its own, and roughly how many years each implies.
+# A posting may give no year count at all and still say plainly in its title
+# that it is not an entry-level job. Read in order, longest first.
+TITLE_LEVELS: tuple[tuple[re.Pattern[str], float], ...] = (
+    (re.compile(r"\b(?:vp|vice president|head of|director|cto|chief)\b", re.I), 10.0),
+    (re.compile(r"\b(?:principal|staff|architect)\b", re.I), 8.0),
+    (re.compile(r"\b(?:lead|manager|management)\b", re.I), 7.0),
+    (re.compile(r"\b(?:senior|sr\.?)\b", re.I), 5.0),
+    (re.compile(r"\b(?:iii|iv)\b", re.I), 5.0),
+    (re.compile(r"\bii\b", re.I), 3.0),
+)
+
+
+def level_from_title(title: str) -> tuple[float, str] | None:
+    """The years a title implies, and the word that said so."""
+    for pattern, years in TITLE_LEVELS:
+        match = pattern.search(title or "")
+        if match:
+            return years, match.group(0)
+    return None
 
 
 @dataclass
@@ -64,6 +80,9 @@ class MatchResult:
     location_match: str          # confirmed / company_only / none / unknown
     location_fit: str
     experience_fit: str
+    role_fit: str              # exact / related / unrelated / unknown
+    role_family: str | None
+    senior_for_fresher: bool
     matching_skills: list[dict]
     missing_skills: list[dict]
     related_skills: list[dict]
@@ -81,6 +100,9 @@ class MatchResult:
             "location_match": self.location_match,
             "location_fit": self.location_fit,
             "experience_fit": self.experience_fit,
+            "role_fit": self.role_fit,
+            "role_family": self.role_family,
+            "senior_for_fresher": self.senior_for_fresher,
             "matching_skills": self.matching_skills,
             "missing_skills": self.missing_skills,
             "related_skills": self.related_skills,
@@ -96,8 +118,9 @@ class MatchResult:
 def weights_from(settings: Settings) -> dict[str, int]:
     return {
         "required_skills": settings.matching_weight_required_skills,
-        "experience": settings.matching_weight_experience,
+        "role": settings.matching_weight_role,
         "semantic": settings.matching_weight_semantic,
+        "experience": settings.matching_weight_experience,
         "location": settings.matching_weight_location,
         "education": settings.matching_weight_education,
     }
@@ -109,11 +132,17 @@ class Profile:
     """Only confirmed or user-entered items, plus the user's own preferences."""
 
     skills: dict[str, dict]            # canonical skill -> the profile item it came from
+    other_skills: dict[str, dict]      # skills outside the fixed list, by their own wording
     raw_skills: list[dict]
     degrees: list[dict]
     years: float | None
     years_source: str | None
     preferences: dict
+
+    @property
+    def wanted_families(self) -> set[str]:
+        """The role families the user's saved roles point at."""
+        return roles.families_for_preferences(list(self.preferences.get("roles") or []))
 
     @property
     def wanted_cities(self) -> set[str]:
@@ -134,6 +163,7 @@ def build_profile(items: list[dict], preferences: dict) -> Profile:
     person attended is never read: its standing must not affect a score.
     """
     skills: dict[str, dict] = {}
+    other: dict[str, dict] = {}
     raw: list[dict] = []
     degrees: list[dict] = []
     for item in items:
@@ -148,13 +178,21 @@ def build_profile(items: list[dict], preferences: dict) -> Profile:
             if known:
                 skills.setdefault(known, {"name": known, "as_written": name,
                                           "profile_item_id": item.get("id")})
+            else:
+                other.setdefault(_norm(name), {"name": name, "as_written": name,
+                                               "profile_item_id": item.get("id")})
         elif category == "project":
             for technology in data.get("technologies") or []:
                 name = str(technology).strip()
+                if not name:
+                    continue
                 known = skill_vocab.canonical(name)
                 if known:
                     skills.setdefault(known, {"name": known, "as_written": name,
                                               "profile_item_id": item.get("id")})
+                else:
+                    other.setdefault(_norm(name), {"name": name, "as_written": name,
+                                                   "profile_item_id": item.get("id")})
         elif category == "education":
             degree = str(data.get("degree") or "").strip()
             field_of_study = str(data.get("field_of_study") or "").strip()
@@ -163,8 +201,8 @@ def build_profile(items: list[dict], preferences: dict) -> Profile:
                                 "profile_item_id": item.get("id")})
 
     years, source = _years_from(items, preferences)
-    return Profile(skills=skills, raw_skills=raw, degrees=degrees, years=years,
-                   years_source=source, preferences=preferences or {})
+    return Profile(skills=skills, other_skills=other, raw_skills=raw, degrees=degrees,
+                   years=years, years_source=source, preferences=preferences or {})
 
 
 def _years_from(items: list[dict], preferences: dict) -> tuple[float | None, str | None]:
@@ -197,14 +235,16 @@ def _has_word(haystack: str, needle: str) -> bool:
     return re.search(rf"(?<![0-9a-z]){pattern}(?![0-9a-z])", haystack) is not None
 
 
-def _skills_part(requirements: dict, profile: Profile) -> tuple[Part, list[dict], list[dict], list[dict]]:
+def _skills_part(requirements: dict, profile: Profile,
+                 settings: Settings) -> tuple[Part, list[dict], list[dict], list[dict]]:
     """Compares what the posting requires with what the profile really holds.
 
     A requirement counts as met only by the skill itself. A skill in the same
     family is reported under `related` and earns nothing.
     """
     required = requirements.get("required_skills") or []
-    if not required:
+    preferred = requirements.get("preferred_skills") or []
+    if not required and not preferred:
         return (Part("required_skills", None, f"The skills needed are {NOT_MENTIONED}."), [], [], [])
     if not profile.skills and not profile.raw_skills:
         return (Part("required_skills", None, "Your profile lists no skills yet."), [], [], [])
@@ -212,27 +252,49 @@ def _skills_part(requirements: dict, profile: Profile) -> tuple[Part, list[dict]
     matching: list[dict] = []
     missing: list[dict] = []
     related: list[dict] = []
-    for entry in required:
-        name = str(entry.get("name") or "").strip()
-        quote = entry.get("source_text")
-        known = skill_vocab.canonical(name) or name
-        have = profile.skills.get(known)
-        if have:
-            matching.append({"name": known, "as_written": have["as_written"],
-                             "profile_item_id": have["profile_item_id"], "source_text": quote})
-            continue
-        near = sorted(s for s in skill_vocab.related_to(known) if s in profile.skills)
-        if near:
-            related.append({"name": known, "you_have": near, "source_text": quote,
-                            "profile_item_id": profile.skills[near[0]]["profile_item_id"]})
-        missing.append({"name": known, "source_text": quote})
 
-    met = len(matching)
-    score = met / len(required)
-    if met == 0:
-        detail = f"None of the {len(required)} skills this posting asks for are on your profile."
+    def look(entries: list[dict], kind: str) -> int:
+        met = 0
+        for entry in entries:
+            name = str(entry.get("name") or "").strip()
+            quote = entry.get("source_text")
+            known = skill_vocab.canonical(name) or name
+            # A posting may name a skill the fixed list does not hold. It still
+            # counts, matched against the user's own wording.
+            have = profile.skills.get(known) or profile.other_skills.get(_norm(known))
+            if have:
+                met += 1
+                matching.append({"name": known, "as_written": have["as_written"], "kind": kind,
+                                 "profile_item_id": have["profile_item_id"], "source_text": quote})
+                continue
+            near = sorted(s for s in skill_vocab.related_to(known) if s in profile.skills)
+            if near:
+                related.append({"name": known, "you_have": near, "source_text": quote, "kind": kind,
+                                "profile_item_id": profile.skills[near[0]]["profile_item_id"]})
+            missing.append({"name": known, "source_text": quote, "kind": kind})
+        return met
+
+    met_required = look(required, "required")
+    met_preferred = look(preferred, "preferred")
+
+    # What a posting requires counts for more than what it merely prefers. With
+    # only one of the two stated, that side carries the part on its own.
+    share = settings.matching_required_skill_share
+    parts: list[tuple[float, float]] = []
+    if required:
+        parts.append((met_required / len(required), share))
+    if preferred:
+        parts.append((met_preferred / len(preferred), 1 - share))
+    total = sum(w for _, w in parts)
+    score = sum(value * w for value, w in parts) / total if total else 0.0
+
+    if required:
+        detail = (f"{met_required} of the {len(required)} skills this posting requires "
+                  f"{'is' if len(required) == 1 else 'are'} on your profile.")
     else:
-        detail = f"{met} of the {len(required)} skills this posting asks for are on your profile."
+        detail = f"This posting requires nothing in particular; it prefers {len(preferred)}."
+    if preferred:
+        detail += f" It also prefers {len(preferred)}, of which you have {met_preferred}."
     if related:
         detail += f" {len(related)} more are related to skills you have, which is not the same thing."
     return Part("required_skills", score, detail, matching), matching, missing, related
@@ -255,14 +317,23 @@ def _experience_part(job: dict, requirements: dict, profile: Profile,
         return (Part("experience", None, "Your profile does not say how much experience you have."),
                 NOT_MENTIONED, False)
 
-    # A posting with no years can still name its level in its own title. For
-    # someone asking for fresher work that is known, not missing.
-    senior = SENIOR_TITLE_RE.search(job.get("title") or "")
-    if low is None and high is None and not level and senior and profile.years <= 1:
-        return (Part("experience", 0.0,
-                     "The title says this is a senior role, and you asked for fresher work.",
-                     [{"source_text": senior.group(0)}]),
-                f"the title says {senior.group(0).lower()}; you asked for fresher work", True)
+    # A posting with no years can still name its level in its own title. That
+    # is weaker evidence than a stated count, so it only holds the score down
+    # when the gap is wider.
+    named = level_from_title(job.get("title") or "")
+    if low is None and high is None and not level and named:
+        implied, word = named
+        gap = implied - profile.years
+        if gap >= settings.matching_title_level_gap_years:
+            return (Part("experience", 0.0,
+                         f'The title says "{word}", which usually means about {implied:g} years; '
+                         f"you have about {profile.years:g}.", [{"source_text": word}]),
+                    f'the title says "{word.lower()}"; you have about {profile.years:g} years', True)
+        if gap > 0:
+            return (Part("experience", 0.5,
+                         f'The title says "{word}", a step above your {profile.years:g} years.',
+                         [{"source_text": word}]),
+                    f"a step above your experience", False)
 
     if low is None and high is None and not level:
         return Part("experience", None, f"The experience needed is {NOT_MENTIONED}."), NOT_MENTIONED, False
@@ -288,6 +359,14 @@ def _experience_part(job: dict, requirements: dict, profile: Profile,
                 f"aimed at up to {high:g} years", False)
     wanted = "a fresher" if low == 0 else f"{low:g}+ years"
     return Part("experience", 1.0, f"This posting is open to {wanted}, which fits you.", evidence), "fits", False
+
+
+def _role_part(job: dict, profile: Profile) -> tuple[Part, str, str | None]:
+    """What kind of work this is, against the kinds the user asked for."""
+    family = job.get("role_family")
+    score, kind, detail = roles.fit(family, profile.wanted_families)
+    evidence = [{"role_family": family, "title": job.get("title")}] if family else []
+    return Part("role", score, detail, evidence), kind, family
 
 
 def _semantic_part(similarity: float | None) -> Part:
@@ -382,14 +461,18 @@ def _education_part(job: dict, requirements: dict, profile: Profile) -> Part:
 
 
 # -------------------------------------------------------------------- score
-def _summary(result_parts: list[Part], matching: list[dict], missing: list[dict],
-             location_fit: str, experience_fit: str) -> str:
+def _summary(matching: list[dict], missing: list[dict], location_fit: str,
+             experience_fit: str, role_fit: str) -> str:
     bits: list[str] = []
     if matching:
         bits.append("you have " + ", ".join(s["name"] for s in matching[:3])
                     + (f" and {len(matching) - 3} more of its skills" if len(matching) > 3 else ""))
     if missing:
         bits.append("it also asks for " + ", ".join(s["name"] for s in missing[:3]))
+    if role_fit == "related":
+        bits.append("a related kind of work")
+    elif role_fit == "unrelated":
+        bits.append("a different kind of work from the roles you asked for")
     if experience_fit not in (NOT_MENTIONED, "fits"):
         bits.append(f"experience {experience_fit}")
     if location_fit not in (NOT_MENTIONED,):
@@ -402,10 +485,11 @@ def _summary(result_parts: list[Part], matching: list[dict], missing: list[dict]
 def score_job(job: dict, requirements: dict, profile: Profile, similarity: float | None,
               settings: Settings) -> MatchResult:
     weights = weights_from(settings)
-    skills_part, matching, missing, related = _skills_part(requirements, profile)
+    skills_part, matching, missing, related = _skills_part(requirements, profile, settings)
+    role_part, role_fit, role_family = _role_part(job, profile)
     experience_part, experience_fit, clear_gap = _experience_part(job, requirements, profile, settings)
     location_part, location_match, location_fit = _location_part(job, profile)
-    parts = [skills_part, experience_part, _semantic_part(similarity), location_part,
+    parts = [skills_part, role_part, _semantic_part(similarity), experience_part, location_part,
              _education_part(job, requirements, profile)]
 
     judged = [p for p in parts if p.score is not None]
@@ -455,8 +539,9 @@ def score_job(job: dict, requirements: dict, profile: Profile, similarity: float
 
     return MatchResult(
         score=score, confidence=confidence, location_match=location_match, location_fit=location_fit,
-        experience_fit=experience_fit, matching_skills=matching, missing_skills=missing,
-        related_skills=related,
-        summary=_summary(parts, matching, missing, location_fit, experience_fit),
+        experience_fit=experience_fit, role_fit=role_fit, role_family=role_family,
+        senior_for_fresher=clear_gap and profile.years is not None and profile.years <= 1,
+        matching_skills=matching, missing_skills=missing, related_skills=related,
+        summary=_summary(matching, missing, location_fit, experience_fit, role_fit),
         parts=parts, missing=missing_info, semantic_similarity=similarity,
         weights=weights, capped_by_experience=capped)

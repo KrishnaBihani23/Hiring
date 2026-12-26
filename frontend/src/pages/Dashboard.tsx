@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { apiFetch } from "../lib/api";
-import type { Application, Job, JobMatch } from "../lib/types";
+import type { Application, Job, Recommendations } from "../lib/types";
 import { EmptyState } from "../components/EmptyState";
 import { MatchCard } from "../components/matching/MatchCard";
 
@@ -11,7 +11,7 @@ const RECOMMENDED_MIN_SCORE = 50;
 export function Dashboard() {
   const [jobs, setJobs] = useState<Job[] | null>(null);
   const [applications, setApplications] = useState<Application[] | null>(null);
-  const [recommended, setRecommended] = useState<JobMatch[] | null>(null);
+  const [picks, setPicks] = useState<Recommendations | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -23,19 +23,28 @@ export function Dashboard() {
       .catch((err: Error) => setError(err.message));
   }, []);
 
-  // Recommended jobs are the user's own best matches. They are a separate
-  // request so a profile with no matches yet does not hold up the page.
+  // Recommended jobs come from the matching service, which keeps unrelated
+  // kinds of work and senior roles out. A separate request, so a profile with
+  // no matches yet does not hold up the page.
   useEffect(() => {
-    apiFetch<JobMatch[]>(
-      `/matching/matches?min_score=${RECOMMENDED_MIN_SCORE}&limit=${RECOMMENDED}&sort=match`,
+    apiFetch<Recommendations>(
+      `/matching/recommended?min_score=${RECOMMENDED_MIN_SCORE}&limit=${RECOMMENDED}`,
     )
-      .then(setRecommended)
-      .catch(() => setRecommended([]));
+      .then(setPicks)
+      .catch(() => setPicks(null));
   }, []);
 
   async function setNotInterested(jobId: string, value: boolean) {
     await apiFetch(`/matching/not-interested/${jobId}`, { method: value ? "POST" : "DELETE" });
-    setRecommended((list) => (list ?? []).filter((m) => m.job_id !== jobId));
+    setPicks((current) =>
+      current
+        ? {
+            ...current,
+            recommended: current.recommended.filter((m) => m.job_id !== jobId),
+            not_enough_details: current.not_enough_details.filter((m) => m.job_id !== jobId),
+          }
+        : current,
+    );
   }
 
   if (error) {
@@ -69,9 +78,17 @@ export function Dashboard() {
             See all matches
           </Link>
         </div>
-        {recommended === null ? (
+        {picks === null ? (
           <p className="text-sm text-slate-500">Loading...</p>
-        ) : recommended.length === 0 ? (
+        ) : picks.needs_roles ? (
+          /* Without a saved role there is nothing to recommend against, so we
+             ask rather than guess. */
+          <EmptyState
+            title="Which roles are you looking for?"
+            description={picks.message ?? "Add the roles you want on your profile, so recommendations match the kind of work you are after."}
+            action={<Link className="text-blue-700 hover:underline" to="/profile">Add your roles</Link>}
+          />
+        ) : picks.recommended.length === 0 && picks.not_enough_details.length === 0 ? (
           <EmptyState
             title="No recommendations yet"
             description="Confirm your profile details and save your job preferences, then score the open jobs on the Matches page."
@@ -79,12 +96,32 @@ export function Dashboard() {
           />
         ) : (
           <>
-            <ul className="space-y-3">
-              {recommended.map((match) => (
-                <MatchCard key={match.id} match={match} onNotInterested={setNotInterested} />
-              ))}
-            </ul>
-            <p className="text-xs text-slate-500">{recommended[0].score_meaning}</p>
+            {picks.recommended.length > 0 && (
+              <ul className="space-y-3">
+                {picks.recommended.map((match) => (
+                  <MatchCard key={match.id} match={match} onNotInterested={setNotInterested} />
+                ))}
+              </ul>
+            )}
+            {picks.message && <p className="text-sm text-slate-600">{picks.message}</p>}
+            {picks.not_enough_details.length > 0 && (
+              <div className="space-y-2" data-testid="not-enough-details">
+                <h3 className="text-sm font-semibold text-slate-700">Not enough details</h3>
+                <p className="text-xs text-slate-500">
+                  These postings do not say what they are looking for, so they are not scored as
+                  recommendations. Open them to see for yourself.
+                </p>
+                <ul className="space-y-3">
+                  {picks.not_enough_details.map((match) => (
+                    <MatchCard key={match.id} match={match} onNotInterested={setNotInterested} />
+                  ))}
+                </ul>
+              </div>
+            )}
+            <p className="text-xs text-slate-500">
+              This score is how well a posting lines up with your profile. It is not a chance of being
+              selected.
+            </p>
           </>
         )}
       </section>

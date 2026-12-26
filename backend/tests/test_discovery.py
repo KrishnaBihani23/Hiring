@@ -497,7 +497,10 @@ def test_portals_directories_and_social_sites_are_skipped_and_domains_deduplicat
 
 def test_queries_cover_areas_industries_and_sizes():
     queries = build_queries([], [], [])
-    assert all(any(area in q for q in queries[:6]) for area in AREAS)
+    # The first pass spreads across the areas rather than repeating one, so a
+    # run that stops early has still looked in different places.
+    first_pass = queries[:len(AREAS)]
+    assert all(any(area in q for q in first_pass) for area in AREAS)
     assert any(q.startswith("startup") for q in queries) and any(q.startswith("mid-size") for q in queries)
     assert all("Pune" in q for q in queries) and len(queries) == len(set(queries))
     only = build_queries(["Wakad"], ["fintech"], ["small"])

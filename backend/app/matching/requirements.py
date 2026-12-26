@@ -253,11 +253,14 @@ def extract_with_llm(title: str, description: str, provider, *, max_input_chars:
         # No quote we can find: the years are treated as unstated.
         min_years = max_years = None
         quote = None
+    low, high = _years_pair(_number(min_years), _number(max_years))
+    if low is None and high is None:
+        quote = None
     return {
         "required_skills": _clean_items(content.get("required_skills"), text),
         "preferred_skills": _clean_items(content.get("preferred_skills"), text),
-        "min_years": _number(min_years),
-        "max_years": _number(max_years),
+        "min_years": low,
+        "max_years": high,
         "experience_source_text": re.sub(r"\s+", " ", quote)[:MAX_QUOTE] if quote else None,
         "education": _clean_items(content.get("education"), text)[:8],
         "extracted_by": "llm",
@@ -265,6 +268,18 @@ def extract_with_llm(title: str, description: str, provider, *, max_input_chars:
         "input_tokens": result.input_tokens,
         "output_tokens": result.output_tokens,
     }
+
+
+def _years_pair(low: float | None, high: float | None) -> tuple[float | None, float | None]:
+    """A pair of year counts that makes sense, or nothing.
+
+    A model reading "Fresher (6 months-2 years)" has returned 6 and 2, which
+    says the range was misread, so neither number is used rather than storing
+    a range that cannot be true.
+    """
+    if low is not None and high is not None and low > high:
+        return None, None
+    return low, high
 
 
 def _number(value) -> float | None:

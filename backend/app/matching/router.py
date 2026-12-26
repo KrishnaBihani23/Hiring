@@ -15,8 +15,11 @@ from app.core.supabase_client import get_service_client
 from app.llm.provider import get_llm_provider
 from app.matching.embeddings import EmbeddingUnavailable
 from app.matching.engine import weights_from
-from app.matching.schemas import JobMatch, MatchedJob, MatchRunSummary
+from app.matching import recommend
+from app.matching import roles
+from app.matching.schemas import JobMatch, MatchedJob, MatchRunSummary, Recommendations
 from app.matching.service import (
+    preferences_for,
     ProfileNeedsReview,
     RunLimitReached,
     claim_run,
@@ -103,6 +106,53 @@ def list_matches_with_jobs(
         match["job"] = by_id.get(match["job_id"])
     # A match whose job this user may not see is never returned.
     return [m for m in matches if m["job"]]
+
+
+@router.get("/recommended", response_model=Recommendations)
+def recommended(
+    limit: int = Query(5, ge=1, le=25),
+    min_score: int = Query(50, ge=0, le=100),
+    user_id: str = Depends(get_current_user_id),
+) -> dict:
+    """Jobs worth putting in front of this user.
+
+    Stricter than search: only the role families they asked for (related ones
+    below exact), never a senior role for someone who asked for fresher work,
+    and never padded. A posting that does not say what it wants is returned
+    separately under "not enough details" instead of being recommended.
+    """
+    client = get_service_client()
+    preferences = preferences_for(client, user_id)
+    wanted = roles.families_for_preferences(list(preferences.get("roles") or []))
+    if not wanted:
+        # Without a saved role there is nothing to recommend against, so the
+        # user is asked rather than shown a guess.
+        return {"needs_roles": True, "recommended": [], "not_enough_details": [],
+                "families": [], "message": ("Add the roles you are looking for on your profile, "
+                                            "so recommendations can match the kind of work you want.")}
+
+    matches = client.table("job_matches").select("*").eq("user_id", user_id) \
+        .eq("not_interested", False).eq("senior_for_fresher", False) \
+        .order("score", desc=True, nullsfirst=False).limit(300).execute().data or []
+    strong, thin = recommend.split(matches, limit=limit, min_score=min_score)
+
+    chosen = strong + thin
+    jobs: dict[str, dict] = {}
+    if chosen:
+        rows = client.table("jobs").select(_JOB_COLUMNS).in_("id", [m["job_id"] for m in chosen]) \
+            .or_(f"owner_user_id.is.null,owner_user_id.eq.{user_id}").execute().data or []
+        jobs = {r["id"]: r for r in rows}
+    for match in chosen:
+        match["job"] = jobs.get(match["job_id"])
+
+    strong = [m for m in strong if m["job"]]
+    thin = [m for m in thin if m["job"]]
+    message = None
+    if len(strong) < limit:
+        message = (f"{len(strong)} job{'s' if len(strong) != 1 else ''} worth recommending right now. "
+                   "The list is not padded with weaker matches.")
+    return {"needs_roles": False, "recommended": strong, "not_enough_details": thin,
+            "families": sorted(wanted), "message": message}
 
 
 @router.post("/not-interested/{job_id}", status_code=status.HTTP_204_NO_CONTENT)

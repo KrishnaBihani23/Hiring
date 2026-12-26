@@ -445,17 +445,37 @@ models are never compared. Jobs and profiles are re-embedded **only when their
 text changes**, which is checked with a content hash. Vectors live in
 `pgvector` columns with an HNSW cosine index.
 
+### Role families
+
+Every posting is put in one family - AI/ML, data, backend, frontend, full
+stack, mobile, QA, DevOps, support, design, product, sales, marketing, HR,
+finance, operations or other. Code reads the family from a clear title
+(`backend/app/matching/roles.py`, about two thirds of real titles); the rest
+go to the model **as titles only**, in batches, and the answer is cached in
+`role_families` by the title wording, so each wording is classified once for
+everybody. A title nothing can place is marked `unknown`, never guessed.
+
+The user's saved roles are read with the same rules, so "Backend Developer"
+on a profile and in a posting land in the same family.
+
 ### The score
 
 Weights are config (`MATCHING_WEIGHT_*`), not code:
 
 | Part | Weight | What it compares |
 | --- | --- | --- |
-| Required skills | 40 | What the posting requires against the skills on the profile |
-| Experience | 20 | The years it asks for against the user's stated level |
-| Semantic similarity | 20 | How close the work is to what the profile describes |
-| Location and work mode | 10 | Where it is against where they want to work |
-| Education and job type | 10 | The degree it asks for, and full-time against internship |
+| Required skills | 35 | What the posting requires against the skills on the profile |
+| Role | 15 | The posting's family against the families the user asked for |
+| Semantic similarity | 15 | How close the work is to what the profile describes |
+| Experience | 15 | The years it asks for against the user's stated level |
+| Location and work mode | 15 | Where it is against where they want to work |
+| Education and job type | 5 | The degree it asks for, and full-time against internship |
+
+Within the skills part, what a posting **requires** carries
+`MATCHING_REQUIRED_SKILL_SHARE` (0.8) and what it merely prefers carries the
+rest, so a required skill always counts for more than a preferred one. A
+skill the fixed vocabulary does not know still counts, matched against the
+user's own wording.
 
 Each part stores its reason and the evidence it used - a profile item id, a
 quote from the posting, or both - so every claim can be traced back.
@@ -498,6 +518,37 @@ reported under `related_skills` with the skills the user actually has, earns
 A `company_only` job scores **half** the location part, never full, reads
 "Pune company, job location not mentioned", and drops a confidence step, so it
 can never reach high confidence.
+
+### What is recommended
+
+Recommending is stricter than searching (`backend/app/matching/recommend.py`,
+`GET /matching/recommended`):
+
+* **Only the families the user asked for.** Related families are allowed but
+  ranked below exact ones; an unrelated family is never recommended, though
+  it can still be found through ordinary job search.
+* **No senior role for someone who asked for fresher work.**
+* **Nothing is padded.** If three jobs earn a place, three are shown and the
+  response says so.
+* **A posting that does not say what it wants** goes to a separate
+  "Not enough details" list rather than into the recommendations.
+* **Missing information can never buy a higher place.** Ranking subtracts a
+  penalty for low confidence (10 points) and for a related rather than exact
+  family (5), so a thinly-evidenced job has to be genuinely much better before
+  it outranks a well-evidenced one.
+* **With no saved roles, nothing is recommended**: the response asks the user
+  to add the roles they want instead of guessing.
+
+### Reading the level from a title
+
+A posting with no stated years can still name its level in its own title.
+"Senior" and "Sr." are read as about 5 years, "Lead" and "Manager" 7,
+"Principal", "Staff" and "Architect" 8, "Head of", "Director" and "VP" 10,
+"II" 3 and "III"/"IV" 5. Because a title is weaker evidence than a stated
+count, it only holds a score down when the gap is at least
+`MATCHING_TITLE_LEVEL_GAP_YEARS` (3 years); a smaller gap scores as a step up.
+So the same "Senior Data Analyst" is a gap for someone with two years and
+only a step up for someone with four.
 
 ### Keeping scores fresh
 

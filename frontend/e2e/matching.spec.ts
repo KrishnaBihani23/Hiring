@@ -116,6 +116,52 @@ test("scoring shows why, and a job with no stated location is only a partial mat
   await expect(cards.filter({ hasText: `Backend Developer No Location ${stamp}` })).toHaveCount(0);
   await page.getByLabel("Include jobs marked not interested").check();
   await expect(cards.filter({ hasText: `Backend Developer No Location ${stamp}` })).toHaveCount(1);
+  // Undo it, so what follows starts from a clean state.
+  await cards
+    .filter({ hasText: `Backend Developer No Location ${stamp}` })
+    .first()
+    .getByRole("button", { name: "Interested again" })
+    .click();
+  await page.getByLabel("Include jobs marked not interested").uncheck();
+
+  // --- the Dashboard recommends, and Not interested works from there ---
+  await page.getByRole("link", { name: "Dashboard" }).first().click();
+  const recommended = page.getByRole("heading", { name: "Recommended for you" });
+  await expect(recommended).toBeVisible();
+  const dashboardCards = page.getByTestId("match-card");
+  const pick = dashboardCards.filter({ hasText: `Backend Developer ${stamp}` }).first();
+  await expect(pick).toBeVisible();
+  // The kind of work is shown, and it is the kind this profile asked for.
+  await expect(pick.getByTestId("match-role-family")).toHaveText("Backend");
+
+  await pick.getByRole("button", { name: "Not interested" }).click();
+  await expect(dashboardCards.filter({ hasText: `Backend Developer ${stamp}` })).toHaveCount(0);
+
+  // --- the Jobs page sorts by match, filters by score and hides it ---
+  await page.getByRole("link", { name: "Jobs" }).first().click();
+  await page.getByRole("textbox", { name: "Search" }).fill(String(stamp));
+  const jobCards = page.getByTestId("job-card");
+  await expect(jobCards.first()).toBeVisible();
+  // The score is shown on the card.
+  await expect(jobCards.first().getByTestId("job-match-score")).toContainText("Match");
+
+  await page.getByLabel("Sort by").selectOption("match");
+  await page.getByLabel("Minimum match").selectOption("40");
+  await expect(jobCards.first().getByTestId("job-match-score")).toBeVisible();
+  // "Hide not interested" is on by default, so the job marked above is gone.
+  await expect(jobCards.filter({ hasText: `Backend Developer ${stamp} ` })).toHaveCount(0);
+  await page.getByLabel("Hide not interested").uncheck();
+  await expect(jobCards.filter({ hasText: `Backend Developer ${stamp} ` })).toHaveCount(1);
+
+  // Put it back, so the rest of the test sees it again.
+  await page.goto("/matches");
+  await page.getByLabel("Include jobs marked not interested").check();
+  await page
+    .getByTestId("match-card")
+    .filter({ hasText: `Backend Developer ${stamp} ` })
+    .first()
+    .getByRole("button", { name: "Interested again" })
+    .click();
 
   // Filtering to company-city-only matches keeps the stated one out.
   await page.getByLabel("Location").selectOption("company_only");

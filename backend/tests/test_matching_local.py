@@ -165,7 +165,7 @@ def test_a_run_scores_real_rows_and_keeps_its_reasons(db, settings, users, model
     assert all(s["profile_item_id"] for s in intern["matching_skills"])
     assert intern["embedding_model"].startswith(embeddings.MODEL_NAME)
     assert intern["semantic_similarity"] is not None
-    assert intern["weights"]["required_skills"] == 40
+    assert intern["weights"]["required_skills"] == 35
     # The eight-year role is held down by the experience gap.
     assert senior["score"] <= settings.matching_experience_mismatch_cap
     assert "8+ years" in senior["experience_fit"]
@@ -227,13 +227,23 @@ def test_requirements_are_read_once_and_then_cached(db, settings, users, model_r
         "description_hash", requirement_hash(posting)).execute()
 
 
-def test_the_model_is_only_asked_for_shortlisted_jobs(db, settings, users, model_ready):
-    """With a shortlist of one, only one posting may reach the model."""
+def test_fresher_jobs_are_read_in_full_and_others_only_if_shortlisted(db, settings, users, model_ready):
+    """Every open fresher or internship posting is read in full, whatever the
+    shortlist says; anything else is read only if it made the shortlist."""
     client, made = db
     (user_id, _), _ = users
     _profile(client, user_id)
-    for key in ("ai_intern", "python_fresher", "accounts_executive", "frontend_fresher"):
-        _job(client, made, key)
+
+    # Descriptions no other test has read, so the requirements cache is cold
+    # and a read really does reach the model.
+    def fresh(key: str) -> dict:
+        stamp = uuid.uuid4().hex[:8]
+        return _job(client, made, key,
+                    title=f"{JOBS[key]['title']} {stamp}",
+                    description=JOBS[key]["description"] + f" Reference {stamp}.")
+
+    entry = [fresh("ai_intern"), fresh("python_fresher")]
+    senior = [fresh("lead_data_scientist"), fresh("backend_senior")]
 
     asked: list[str] = []
 
@@ -243,16 +253,25 @@ def test_the_model_is_only_asked_for_shortlisted_jobs(db, settings, users, model
         def complete_json(self, *, system, user, **kwargs):
             from app.llm.provider import LLMResult
             asked.append(user)
-            return LLMResult(content={"required_skills": [], "preferred_skills": [], "min_years": None,
-                                      "max_years": None, "experience_source_text": None,
+            if "<<<TITLES_START>>>" in user:
+                return LLMResult(content={"roles": []}, model="fake-model")
+            return LLMResult(content={"required_skills": [], "preferred_skills": [], "min_years": "",
+                                      "max_years": "", "experience_source_text": "",
                                       "education": []},
                              model="fake-model", input_tokens=10, output_tokens=5)
 
-    small = Settings(_env_file=None, usage_namespace=settings.usage_namespace, matching_shortlist_size=1)
+    # A shortlist of nothing: only the entry-level postings may be read.
+    small = Settings(_env_file=None, usage_namespace=settings.usage_namespace,
+                     matching_shortlist_size=0)
     stats = matching.run_for_user(client, small, user_id, provider=Fake())
-    assert stats.shortlisted == 1
-    assert len(asked) <= 1, "only the shortlist may be read by the model"
+    assert stats.shortlisted == len(entry)
     assert stats.jobs_scored >= 4, "every filtered job is still scored"
+
+    read = [u for u in asked if "<<<JOB_START>>>" in u]
+    for job in entry:
+        assert any(job["title"] in u for u in read), f"{job['title']} should be read in full"
+    for job in senior:
+        assert not any(job["title"] in u for u in read), f"{job['title']} is not shortlisted"
 
 
 def test_a_profile_waiting_for_review_is_not_scored(db, settings, users, model_ready):
@@ -406,3 +425,133 @@ def test_deleting_a_user_with_a_profile_still_works(db, settings, model_ready):
     assert response.status_code in (200, 204), response.text
     assert not _queued(client, user_id)
     assert client.table("profile_items").select("id").eq("user_id", user_id).execute().data == []
+
+
+# ------------------------------------------------------------ role families
+def test_role_families_are_read_once_and_cached(db, settings, users, model_ready):
+    """A title code can place needs no model; one it cannot is asked about
+    once and the answer is kept for everybody."""
+    client, made = db
+    asked: list[str] = []
+
+    class Fake:
+        model = "fake"
+
+        def complete_json(self, *, system, user, **kwargs):
+            from app.llm.provider import LLMResult
+            asked.append(user)
+            return LLMResult(content={"roles": [{"title": "Lantern Wrangler", "family": "operations"}]},
+                             model="fake", input_tokens=20, output_tokens=10)
+
+    clear = _job(client, made, "backend_mid")
+    odd = _job(client, made, "no_description", title="Lantern Wrangler")
+    client.table("role_families").delete().eq("title_key", "lantern wrangler").execute()
+
+    jobs = [dict(clear, role_family=None), dict(odd, role_family=None)]
+    stats = matching.RunStats()
+    matching.ensure_role_families(client, settings, jobs, provider=Fake(), stats=stats)
+
+    assert jobs[0]["role_family"] == "backend" and stats.roles_from_code == 1
+    assert jobs[1]["role_family"] == "operations" and stats.roles_from_llm == 1
+    assert len(asked) == 1 and "Lantern Wrangler" in asked[0]
+    # Only titles were sent, never the posting text.
+    assert "description" not in asked[0].casefold()
+
+    cached = client.table("role_families").select("family,source").eq("title_key", "lantern wrangler") \
+        .execute().data
+    assert cached and cached[0] == {"family": "operations", "source": "llm"}
+
+    # A second pass asks nothing: code for one, the cache for the other.
+    again = [dict(clear, role_family=None), dict(odd, role_family=None)]
+    stats2 = matching.RunStats()
+    matching.ensure_role_families(client, settings, again, provider=Fake(), stats=stats2)
+    assert len(asked) == 1
+    assert stats2.roles_from_cache == 1 and stats2.roles_from_llm == 0
+    client.table("role_families").delete().eq("title_key", "lantern wrangler").execute()
+
+
+def test_a_run_records_the_role_family_and_how_it_fits(db, settings, users, model_ready):
+    client, made = db
+    (user_id, _), _ = users
+    _profile(client, user_id)                      # wants Python / AI work
+    wanted = _job(client, made, "ai_intern")
+    other = _job(client, made, "accounts_executive")
+
+    matching.run_for_user(client, settings, user_id)
+    rows = {r["job_id"]: r for r in client.table("job_matches").select("*").eq("user_id", user_id)
+            .in_("job_id", [wanted["id"], other["id"]]).execute().data}
+    assert rows[wanted["id"]]["role_family"] == "ai_ml"
+    assert rows[wanted["id"]]["role_fit"] == "exact"
+    assert rows[other["id"]]["role_family"] == "finance"
+    assert rows[other["id"]]["role_fit"] == "unrelated"
+    # The family is saved on the job too, so listing needs no join.
+    saved = client.table("jobs").select("role_family").eq("id", wanted["id"]).execute().data[0]
+    assert saved["role_family"] == "ai_ml"
+
+
+# ------------------------------------------------------- what is recommended
+def test_recommendations_ask_for_roles_before_guessing(db, settings, api, users, model_ready):
+    client, made = db
+    (user_id, headers), _ = users
+    now = datetime.now(timezone.utc).isoformat()
+    client.table("profile_items").insert({
+        "user_id": user_id, "category": "skill", "data": {"name": "Python"}, "source": "user",
+        "verified_status": "user_entered", "review_status": "confirmed", "confirmed_at": now}).execute()
+    client.table("job_preferences").upsert({"user_id": user_id, "roles": [], "locations": ["Pune"],
+                                            "work_modes": ["onsite"], "job_types": ["full_time"],
+                                            "experience_level": "fresher"},
+                                           on_conflict="user_id").execute()
+    _job(client, made, "ai_intern")
+
+    body = api.get("/matching/recommended", headers=headers).json()
+    assert body["needs_roles"] is True
+    assert body["recommended"] == [] and body["not_enough_details"] == []
+    assert "roles" in (body["message"] or "").lower()
+
+
+def test_recommendations_leave_out_unrelated_work_and_senior_roles(db, settings, api, users, model_ready):
+    client, made = db
+    (user_id, headers), _ = users
+    _profile(client, user_id, "frontend_fresher")
+    wanted = _job(client, made, "frontend_fresher")
+    unrelated = _job(client, made, "accounts_executive")
+    senior = _job(client, made, "backend_senior")
+    matching.run_for_user(client, settings, user_id)
+
+    body = api.get("/matching/recommended", headers=headers, params={"limit": 25, "min_score": 0}).json()
+    shown = [m["job_id"] for m in body["recommended"]] + [m["job_id"] for m in body["not_enough_details"]]
+    assert wanted["id"] in shown
+    assert unrelated["id"] not in shown, "a different kind of work is never recommended"
+    assert senior["id"] not in shown, "a senior role is never recommended to a fresher"
+    assert body["families"] == ["frontend"]
+
+    # They can still all be found through ordinary job search.
+    found = api.get("/jobs", headers=headers, params={"limit": 100, "q": "Testco"}).json()
+    assert {unrelated["id"], senior["id"]} <= {j["id"] for j in found}
+
+
+def test_a_posting_without_requirements_goes_to_its_own_section(db, settings, api, users, model_ready):
+    client, made = db
+    (user_id, headers), _ = users
+    _profile(client, user_id, "backend_3y")
+    thin = _job(client, made, "no_description", title="Backend Developer")
+    full = _job(client, made, "backend_mid")
+    matching.run_for_user(client, settings, user_id)
+
+    body = api.get("/matching/recommended", headers=headers, params={"limit": 25, "min_score": 0}).json()
+    assert full["id"] in [m["job_id"] for m in body["recommended"]]
+    assert thin["id"] in [m["job_id"] for m in body["not_enough_details"]]
+    assert thin["id"] not in [m["job_id"] for m in body["recommended"]]
+
+
+def test_recommendations_are_not_padded(db, settings, api, users, model_ready):
+    client, made = db
+    (user_id, headers), _ = users
+    _profile(client, user_id, "backend_3y")
+    _job(client, made, "backend_mid")
+    matching.run_for_user(client, settings, user_id)
+
+    body = api.get("/matching/recommended", headers=headers,
+                   params={"limit": 10, "min_score": 60}).json()
+    assert len(body["recommended"]) < 10
+    assert "not padded" in (body["message"] or "")

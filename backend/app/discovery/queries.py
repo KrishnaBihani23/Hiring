@@ -5,8 +5,17 @@ import itertools
 
 CITY = "Pune"
 
-# Areas searched first. Other Pune areas are still recognised in addresses.
-AREAS = ["Baner", "Hinjewadi", "Kharadi", "Viman Nagar", "Magarpatta", "Wakad"]
+# Areas searched. The first six are where Pune's software work is densest;
+# the rest widen the net towards the whole city, which is what reaching a
+# hundred companies needs. Every other Pune area is still recognised in an
+# address (AREA_SPELLINGS), it is just not searched for by name.
+AREAS = [
+    "Baner", "Hinjewadi", "Kharadi", "Viman Nagar", "Magarpatta", "Wakad",
+    "Aundh", "Balewadi", "Hadapsar", "Kalyani Nagar", "Koregaon Park", "Yerwada",
+    "Shivajinagar", "Senapati Bapat Road", "Kothrud", "Bavdhan", "Pashan",
+    "Pimple Saudagar", "Pimpri-Chinchwad", "Nagar Road", "Mundhwa", "Wagholi",
+    "Karve Nagar", "Sinhagad Road", "Tathawade", "Ravet", "Bhosari", "Erandwane",
+]
 
 # Spellings found in addresses -> area name shown in the app.
 AREA_SPELLINGS = {
@@ -40,10 +49,21 @@ INDUSTRIES: dict[str, tuple[str, str]] = {
     "automotive": ("Automotive technology", "automotive engineering company"),
     "marketing": ("Digital marketing and design", "digital marketing agency"),
     "manufacturing": ("Manufacturing", "manufacturing company"),
+    # Wordings that find software, AI, data and IT companies the broader
+    # phrases miss. Each is a different search, so each finds different sites.
+    "web_mobile": ("Web and mobile development", "web and mobile app development company"),
+    "cloud_devops": ("Cloud and DevOps", "cloud and DevOps services company"),
+    "cyber": ("Cyber security", "cyber security services company"),
+    "enterprise": ("Enterprise software", "enterprise software company"),
+    "product_engineering": ("Product engineering", "product engineering services company"),
+    "testing": ("Software testing", "software testing services company"),
+    "erp_crm": ("ERP and CRM", "ERP and CRM software company"),
+    "outsourcing": ("Software outsourcing", "offshore software development company"),
     "other": ("Other", ""),
 }
 SEARCH_INDUSTRIES = [k for k in INDUSTRIES if k != "other"]
-DEFAULT_INDUSTRIES = ["software", "it_services", "saas", "fintech", "data_ai", "edtech"]
+DEFAULT_INDUSTRIES = ["software", "it_services", "saas", "fintech", "data_ai", "edtech",
+                      "web_mobile", "cloud_devops", "enterprise", "product_engineering"]
 
 # key -> phrase used in searches (small and medium companies only)
 SIZES: dict[str, str] = {"startup": "startup", "small": "small", "medium": "mid-size"}

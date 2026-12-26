@@ -149,9 +149,16 @@ JOBS: dict[str, dict] = {
 
 
 def job(key: str, **over) -> dict:
+    """One posting, with the role family read from its title the same way the
+    app reads it, so the fixtures are not hand-labelled."""
+    from app.matching.roles import from_title
+
     row = {"id": key, "department": None, "company_name": "Testco", "status": "open",
            "owner_user_id": None, **JOBS[key]}
     row.update(over)
+    row.setdefault("role_family", from_title(row["title"]) or "unknown")
+    if "title" in over and "role_family" not in over:
+        row["role_family"] = from_title(row["title"]) or "unknown"
     return row
 
 

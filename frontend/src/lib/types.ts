@@ -258,6 +258,9 @@ export interface JobMatch {
   location_match: "confirmed" | "company_only" | "none" | "unknown";
   location_fit: string | null;
   experience_fit: string | null;
+  role_fit: "exact" | "related" | "unrelated" | "unknown" | null;
+  role_family: string | null;
+  senior_for_fresher: boolean;
   matching_skills: MatchingSkill[];
   missing_skills: MissingSkill[];
   related_skills: RelatedSkill[];
@@ -271,6 +274,16 @@ export interface JobMatch {
   computed_at: string | null;
   score_meaning: string;
   job: Partial<Job> | null;
+}
+
+/** What to put in front of the user. `needs_roles` means they have saved no
+ *  roles, so nothing is recommended until they say what work they want. */
+export interface Recommendations {
+  needs_roles: boolean;
+  recommended: JobMatch[];
+  not_enough_details: JobMatch[];
+  families: string[];
+  message: string | null;
 }
 
 export interface MatchRunSummary {
@@ -289,6 +302,11 @@ export interface MatchRunSummary {
   seconds: number;
   confidence: Record<string, number>;
   location_match: Record<string, number>;
+  role_fit: Record<string, number>;
+  roles_from_code: number;
+  roles_from_llm: number;
+  roles_from_cache: number;
+  roles_unknown: number;
   embedding_model: string;
   weights: Record<string, number>;
   score_meaning: string;

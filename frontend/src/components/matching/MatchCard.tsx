@@ -7,8 +7,17 @@ const CONFIDENCE_STYLE: Record<string, string> = {
   low: "bg-slate-200 text-slate-700",
 };
 
+const ROLE_FAMILY_LABEL: Record<string, string> = {
+  ai_ml: "AI / ML", data: "Data", backend: "Backend", frontend: "Frontend",
+  full_stack: "Full stack", mobile: "Mobile", qa: "QA", devops: "DevOps",
+  support: "Support", design: "Design", product: "Product", sales: "Sales",
+  marketing: "Marketing", hr: "HR", finance: "Finance", operations: "Operations",
+  other: "Other", unknown: "Not classified",
+};
+
 const PART_LABEL: Record<string, string> = {
   required_skills: "Skills it asks for",
+  role: "Kind of work",
   experience: "Experience",
   semantic: "How close the work is",
   location: "Location and work mode",
@@ -56,6 +65,21 @@ export function MatchCard({ match, onNotInterested }: Props) {
           </p>
         </div>
         <div className="shrink-0 text-right">
+          {match.role_family && match.role_fit !== "unknown" && (
+            <span
+              className={`mb-1 block rounded px-2 py-0.5 text-xs ${
+                match.role_fit === "exact"
+                  ? "bg-emerald-100 text-emerald-800"
+                  : match.role_fit === "related"
+                    ? "bg-sky-100 text-sky-800"
+                    : "bg-slate-200 text-slate-700"
+              }`}
+              data-testid="match-role-family"
+            >
+              {ROLE_FAMILY_LABEL[match.role_family] ?? match.role_family}
+              {match.role_fit === "related" && " (related)"}
+            </span>
+          )}
           <p className={`text-2xl font-semibold ${scoreColour(match.score)}`} title={match.score_meaning}>
             {match.score ?? "-"}
           </p>

@@ -89,14 +89,27 @@ class Settings(BaseSettings):
     matching_llm_max_input_chars: int = 6000
     matching_llm_max_output_tokens: int = 700
     # Score weights, out of 100. Change them here, not in code.
-    matching_weight_required_skills: int = 40
-    matching_weight_experience: int = 20
-    matching_weight_semantic: int = 20
-    matching_weight_location: int = 10
-    matching_weight_education: int = 10
+    matching_weight_required_skills: int = 35
+    matching_weight_role: int = 15
+    matching_weight_semantic: int = 15
+    matching_weight_experience: int = 15
+    matching_weight_location: int = 15
+    matching_weight_education: int = 5
+    # Within the skills part: what a posting requires counts for more than
+    # what it merely prefers.
+    matching_required_skill_share: float = 0.8
+    # Role families: how many titles go to the model in one request, and how
+    # many requests one run may make.
+    matching_role_batch_size: int = 40
+    matching_role_batches_per_run: int = 6
+    matching_role_max_output_tokens: int = 1500
     # A clear experience gap (this many years or more beyond what the user
     # has) holds the score down, whatever else fits.
     matching_experience_gap_years: float = 2.0
+    # A level read from a title ("Senior", "Principal", "Manager") is weaker
+    # evidence than a stated year count, so it needs a wider gap before it
+    # holds a score down.
+    matching_title_level_gap_years: float = 3.0
     matching_experience_mismatch_cap: int = 45
     # A posting that never says what it wants cannot be shown as a strong
     # match: its biggest part (required skills, 40) could not be judged at all.

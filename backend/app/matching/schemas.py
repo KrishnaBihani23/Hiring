@@ -48,6 +48,9 @@ class JobMatch(BaseModel):
     location_match: Literal["confirmed", "company_only", "none", "unknown"] = "unknown"
     location_fit: str | None = None
     experience_fit: str | None = None
+    role_fit: Literal["exact", "related", "unrelated", "unknown"] | None = None
+    role_family: str | None = None
+    senior_for_fresher: bool = False
     matching_skills: list[MatchingSkill] = []
     missing_skills: list[MissingSkill] = []
     related_skills: list[RelatedSkill] = []
@@ -69,6 +72,20 @@ class MatchedJob(JobMatch):
     job: dict | None = None
 
 
+class Recommendations(BaseModel):
+    """What to put in front of the user, and what is only nearly ready.
+
+    `needs_roles` is true when they have saved no roles: nothing is
+    recommended until they say what work they want.
+    """
+
+    needs_roles: bool
+    recommended: list[MatchedJob] = []
+    not_enough_details: list[MatchedJob] = []
+    families: list[str] = []
+    message: str | None = None
+
+
 class MatchRunSummary(BaseModel):
     jobs_considered: int
     jobs_filtered_out: int
@@ -85,6 +102,11 @@ class MatchRunSummary(BaseModel):
     seconds: float
     confidence: dict[str, int]
     location_match: dict[str, int]
+    role_fit: dict[str, int]
+    roles_from_code: int
+    roles_from_llm: int
+    roles_from_cache: int
+    roles_unknown: int
     embedding_model: str
     weights: dict[str, int]
     score_meaning: str = SCORE_MEANING

@@ -211,3 +211,34 @@ export interface JobCounts {
   open: number;
   cities: Record<string, JobCityCount>;
 }
+
+export interface MatchReason {
+  part: string;
+  score: number | null;
+  detail: string;
+  evidence: string[];
+}
+
+/** A scored job. `location_match` is kept apart from the score: `company_only`
+ *  means the city came from the company record, not from the posting. */
+export interface JobMatch {
+  id: string;
+  user_id: string;
+  job_id: string;
+  score: number | null;
+  confidence: "high" | "medium" | "low";
+  location_match: "confirmed" | "company_only" | "none" | "unknown";
+  reasons: MatchReason[];
+  missing_information: string[];
+  computed_at: string | null;
+  job: Partial<Job> | null;
+}
+
+export interface MatchRunSummary {
+  jobs_scored: number;
+  has_profile: boolean;
+  has_preferences: boolean;
+  confidence: Record<string, number>;
+  location_match: Record<string, number>;
+  computed_at: string;
+}

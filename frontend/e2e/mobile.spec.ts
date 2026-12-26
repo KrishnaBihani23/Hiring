@@ -111,7 +111,8 @@ async function overflowing(page: import("@playwright/test").Page) {
   });
 }
 
-for (const [name, path] of [["Companies", "/companies"], ["Jobs", "/jobs"], ["Profile", "/profile"]] as const) {
+for (const [name, path] of [["Companies", "/companies"], ["Jobs", "/jobs"], ["Profile", "/profile"],
+                            ["Matches", "/matches"]] as const) {
   test(`${name} page fits a 375px screen`, async ({ page }) => {
     await page.goto(path);
     if (await page.getByLabel("Email").isVisible().catch(() => false)) {
@@ -129,6 +130,16 @@ for (const [name, path] of [["Companies", "/companies"], ["Jobs", "/jobs"], ["Pr
     }
     if (path === "/companies") {
       await expect(page.getByRole("link", { name: `talent.acquisition.freshers@${DOMAIN}` })).toBeVisible();
+    }
+    if (path === "/matches") {
+      // Score the seeded job, so a real match card is on the screen to measure.
+      // This user has no skills or preferences saved, so almost nothing can be
+      // judged and the scores are low: show every score, not just 40 and up.
+      await page.getByLabel("Minimum score").selectOption("0");
+      await page.getByRole("button", { name: "Score jobs now" }).click();
+      await expect(page.getByText(/Scored \d+ open jobs/)).toBeVisible();
+      await expect(page.getByTestId("match-card").first()).toBeVisible();
+      await page.getByTestId("match-card").first().getByRole("button", { name: "Why this score" }).click();
     }
     if (path === "/profile") {
       // Wait for the real page: "Loading..." has nothing to measure.

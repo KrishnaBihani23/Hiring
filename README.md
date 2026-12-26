@@ -420,6 +420,17 @@ of the score instead of being counted as zero, listed in
 (`high` / `medium` / `low` follows how much of the weight could be judged).
 A job is never marked down for what its posting failed to say.
 
+The other side of that rule is a guard: when **less than half** the weight
+could be judged, one part alone is carrying the score, so it is capped at 70
+and the cap is written into `missing_information` rather than applied
+quietly. Without it, a posting that merely happened to use five words from a
+skills list scored 100 on no other evidence.
+
+A posting with no experience field can still state its level in its own
+title. "Senior", "Principal", "Staff", "Lead", "Manager", "Engineer III" and
+similar are read from the title for a user who asked for fresher work: that
+is known, not missing, and scores low instead of being dropped.
+
 ### Jobs with no stated location
 
 `location_match` is stored beside the score:

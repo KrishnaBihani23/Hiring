@@ -16,10 +16,13 @@ from app.discovery.queries import AREAS, build_queries, size_range_for
 from app.discovery.service import candidate_domains
 from app.discovery.site_reader import (
     _company_name,
+    _is_careers_path,
+    classify_company_type,
     classify_email,
     directory_or_not_employer,
     find_ats_boards,
     find_pune_evidence,
+    is_placeholder_phone,
     read_site,
 )
 from app.llm.provider import LLMError
@@ -361,6 +364,78 @@ def test_a_marketing_og_site_name_is_not_used_as_a_company_name():
             "</head><body></body></html>")
     page = parse_html(html, "https://girdtechnologies.com/")
     assert _company_name(page, "girdtechnologies.com") == "Girdtechnologies"
+
+
+@pytest.mark.parametrize("path, is_careers", [
+    ("/careers", True),
+    ("/career-at-accucia", True),
+    ("/jobspage/", True),
+    ("/life-at-ethans-tech", True),
+    # Pages about services the company sells, not places to apply.
+    ("/job-portal-website-development-company-in-india", False),
+    ("/course/data-science-training-in-pune/", False),
+    ("/hire-dedicated-developers", False),
+])
+def test_service_pages_are_not_treated_as_careers_pages(path, is_careers):
+    assert _is_careers_path(path) is is_careers
+
+
+@pytest.mark.parametrize("digits, placeholder", [
+    ("1234567890", True),       # a real site published this in a tel: link
+    ("911234567890", True),
+    ("0000000000", True),
+    ("9999999999", True),
+    ("9876543210", True),
+    ("912067123456", False),
+    ("919172987238", False),
+    ("8446400021", False),
+])
+def test_placeholder_phone_numbers_are_never_saved(digits, placeholder):
+    assert is_placeholder_phone(digits) is placeholder
+
+
+def test_the_home_page_is_never_offered_as_the_careers_page(settings, web):
+    # farcity.test links "Careers" back to its own home page.
+    report = read_site("farcity.test", web.fetcher(settings))
+    assert report.careers_url != "https://farcity.test/"
+    assert report.careers_url is None
+
+
+@pytest.mark.parametrize("title, description, expected", [
+    ("3RI Technologies", "A software training institute in Pune.", "training_institute"),
+    ("iLearnings - Your Trusted Tech Partner", "Expert-led courses and hands-on projects.", "training_institute"),
+    ("Hire contract & C2C developers in India", "Pre-vetted contract and bench developers.", "staffing_agency"),
+    ("Talent Bridge", "A recruitment agency placing engineers across India.", "staffing_agency"),
+    # Real employers must not be labelled either of those.
+    ("Brightloop Software", "Route planning software for logistics teams in Pune.", "unknown"),
+    ("Accucia Softwares", "Custom ERP, CRM and mobile apps.", "unknown"),
+    ("Zenkins Technologies", "We train our engineers well and ship reliable software.", "unknown"),
+])
+def test_training_institutes_and_staffing_agencies_are_told_from_employers(title, description, expected):
+    page = parse_html(
+        f"<html><head><title>{title}</title>"
+        f'<meta name="description" content="{description}"></head><body></body></html>',
+        "https://example.test/",
+    )
+    kind, evidence, source = classify_company_type(page, "https://example.test/")
+    assert kind == expected
+    if expected == "unknown":
+        assert evidence is None and source is None
+    else:
+        assert evidence and source == "https://example.test/"
+
+
+def test_a_company_type_is_only_set_with_evidence_from_the_site(settings, web):
+    # brightloop.test says nothing about courses or staffing, but publishes
+    # its own openings, so it is an employer.
+    report = read_site("brightloop.test", web.fetcher(settings))
+    assert report.company_type == "employer"
+    assert report.careers_url  # the proof that it hires for itself
+    # farcity.test publishes no real careers page and no hiring inbox, and
+    # says nothing about courses or staffing, so its type is not guessed.
+    far = read_site("farcity.test", web.fetcher(settings))
+    assert far.careers_url is None and not [e for e in far.emails if e.purpose == "hiring"]
+    assert far.company_type == "unknown"
 
 
 def test_an_ordinary_company_is_not_mistaken_for_a_directory(settings, web):

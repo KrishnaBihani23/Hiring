@@ -18,10 +18,13 @@ from datetime import datetime, timedelta, timezone
 from postgrest.exceptions import APIError
 
 from app.core.config import Settings
-from app.discovery.service import consume
+from app.core.budget import JOBS, claim_llm_budget
+from app.discovery.service import consume, query_key
 from app.discovery.site_reader import SiteReport, find_ats_boards
+from app.jobs import careers_text
 from app.jobs.classify import classify_experience, classify_location
-from app.jobs.sources import BoardError, RawJob, fetch_board
+from app.jobs.sources import BoardError, RawJob, fetch_board, fetch_schema_org
+from app.llm.provider import get_llm_provider
 from app.profile_items.categories import normalize
 from app.search.provider import SearchError, SearchProvider
 from app.web.fetcher import Fetcher
@@ -107,7 +110,7 @@ def search_for_boards(client, settings: Settings, search: SearchProvider, stats:
     for ats, phrase in queries:
         if stats.searches_used >= max_searches:
             return
-        key = f"board:{ats}:{phrase}"
+        key = query_key(settings, f"board:{ats}:{phrase}")
         if client.table("discovery_queries").select("query").eq("query", key).gte("last_run_at", since).execute().data:
             continue
         if not consume(client, settings, "search_credits", 1, settings.discovery_daily_search_limit):
@@ -144,14 +147,25 @@ def dedupe_key(company: str, title: str, cities: list[str]) -> str:
 def _company_for(client, board: dict) -> dict | None:
     if not board.get("company_id"):
         return None
-    rows = client.table("companies").select("id,name,status").eq("id", board["company_id"]).limit(1).execute().data
+    rows = client.table("companies").select("id,name,status,city,company_type") \
+        .eq("id", board["company_id"]).limit(1).execute().data
     return rows[0] if rows else None
 
 
 def _job_row(raw: RawJob, board: dict, company: dict | None, company_name: str, now: datetime) -> dict | None:
     placement = classify_location(raw.locations, remote_flag=raw.remote_flag, country=raw.country,
                                   company_in_india=bool(company and company.get("status") == "verified"))
-    if not placement.cities:
+    cities = placement.cities
+    # True only when the posting itself named a location.
+    location_confirmed = bool(cities)
+    if not cities and board["ats_type"] == "schema_org" and company \
+            and company.get("status") == "verified" and (company.get("city") or "").lower() == "pune":
+        # The page did not repeat the city. The company's Pune office is
+        # confirmed from its own website, so the role is shown under Pune, but
+        # it is NOT a confirmed job location: the posting said nothing, so the
+        # row is flagged, labelled and counted apart from confirmed Pune jobs.
+        cities = ["pune"]
+    if not cities:
         return None  # not in Pune / Bengaluru / remote open to India
     level, evidence = classify_experience(raw.title, raw.description, raw.employment_type)
     return {
@@ -161,7 +175,8 @@ def _job_row(raw: RawJob, board: dict, company: dict | None, company_name: str, 
         "description": raw.description[:30000] or None,
         "location": ", ".join(raw.locations)[:500] or None,
         "locations": raw.locations[:20],
-        "cities": placement.cities,
+        "cities": cities,
+        "location_confirmed": location_confirmed,
         "is_remote": placement.is_remote,
         "employment_type": (raw.employment_type or "")[:100] or None,
         "experience_level": level,
@@ -178,7 +193,8 @@ def _job_row(raw: RawJob, board: dict, company: dict | None, company_name: str, 
         "last_seen_at": _iso(now),
         "last_checked_at": _iso(now),
         "updated_at": _iso(now),
-        "dedupe_key": dedupe_key(company_name, raw.title, placement.cities),
+        "source_url": raw.source_url,
+        "dedupe_key": dedupe_key(company_name, raw.title, cities),
     }
 
 
@@ -200,16 +216,43 @@ def _fail_board(client, board: dict, error: BoardError, now: datetime) -> None:
     # of the last attempt is recorded on the board.
 
 
+def _llm_fallback(client, settings: Settings):
+    """Reads roles with the model, but only inside the jobs AI budget. Returns
+    None when no model is configured, so code-only extraction still runs."""
+    provider = get_llm_provider(settings)
+    if provider is None:
+        return None
+
+    def run(page, source_url: str) -> list[dict]:
+        estimate = min(len(page.text), settings.company_llm_max_input_chars) // 4 + 300
+        if claim_llm_budget(client, settings, JOBS, estimate, settings.company_llm_max_output_tokens):
+            logger.info("careers_llm_skipped_budget")
+            return []
+        return careers_text.extract_with_llm(
+            page, source_url, provider,
+            max_input_chars=settings.company_llm_max_input_chars,
+            max_output_tokens=settings.company_llm_max_output_tokens)
+
+    return run
+
+
 def refresh_board(client, settings: Settings, fetcher: Fetcher, board: dict) -> RefreshResult:
     now = _now()
+    company = _company_for(client, board)
+    # A training institute's careers page lists courses, not vacancies, so its
+    # page text is never read as jobs. Structured JobPosting data still is.
+    allow_text = (company or {}).get("company_type") != "training_institute"
     try:
-        result = fetch_board(fetcher, board["ats_type"], board["slug"])
+        if board["ats_type"] == "schema_org":
+            result = fetch_schema_org(fetcher, board["slug"], allow_text=allow_text,
+                                      llm_fallback=_llm_fallback(client, settings) if allow_text else None)
+        else:
+            result = fetch_board(fetcher, board["ats_type"], board["slug"])
     except BoardError as exc:
         _fail_board(client, board, exc, now)
         logger.info("job_board_fetch_failed", extra={"code": exc.code})
         return RefreshResult(ok=False, error=exc.code)
 
-    company = _company_for(client, board)
     company_name = (company or {}).get("name") or result.board_name or board.get("board_name") or \
         board["slug"].replace("-", " ").replace("_", " ").title()
     out = RefreshResult(ok=True, fetched=len(result.jobs))

@@ -15,6 +15,7 @@ import threading
 from collections.abc import Callable
 from datetime import datetime, timezone
 
+from app.core.budget import USER, claim_llm_budget
 from app.core.config import Settings, get_settings
 from app.core.supabase_client import get_service_client
 from app.llm.provider import LLMError, LLMProvider, get_llm_provider
@@ -145,6 +146,12 @@ def process_resume(resume: dict, provider: LLMProvider | None, settings: Setting
         allowed = client.rpc("llm_consume", {"p_user_id": user_id,
                                              "p_daily_limit": settings.llm_daily_limit_per_user}).execute().data
         if allowed is not True:
+            raise _Stop("daily_limit_reached")
+
+        # The user budget, separate from the background ones. Discovery and
+        # job collection have their own and can never spend this.
+        estimate = min(len(redacted), settings.llm_max_input_chars) // 4 + 400
+        if claim_llm_budget(client, settings, USER, estimate, settings.llm_max_output_tokens):
             raise _Stop("daily_limit_reached")
 
         try:

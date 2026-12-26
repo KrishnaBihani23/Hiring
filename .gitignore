@@ -42,3 +42,10 @@ Thumbs.db
 frontend/test-results/
 frontend/playwright-report/
 frontend/blob-report/
+
+# Test Supabase stack: only its config.toml is tracked. The CLI writes keys
+# into .temp/start-secrets, and the migrations here are copies of
+# supabase/migrations made by scripts/start-test-db.ps1.
+testdb/supabase/.branches/
+testdb/supabase/.temp/
+testdb/supabase/migrations/

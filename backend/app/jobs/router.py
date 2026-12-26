@@ -19,6 +19,7 @@ router = APIRouter(prefix="/jobs", tags=["jobs"])
 MAX_PASTED_JOBS = 200
 _COLUMNS = ("id,source,title,description,location,locations,cities,is_remote,employment_type,experience_level,"
             "experience_evidence,department,salary,job_url,apply_url,posted_at,company_id,company_name,owner_user_id,"
+            "location_confirmed,"
             "status,first_seen_at,last_checked_at,closed_at,created_at")
 
 
@@ -46,6 +47,8 @@ def list_jobs(
     source: Literal["greenhouse", "lever", "ashby", "schema_org", "user_pasted"] | None = None,
     company_id: UUID | None = None,
     saved: bool = False,
+    location: Literal["confirmed", "company_only"] | None = Query(
+        None, description="confirmed: the posting named its location. company_only: it did not."),
     status_filter: Literal["open", "closed", "all"] = Query("open", alias="status"),
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0, le=10000),
@@ -61,7 +64,11 @@ def list_jobs(
         for term in [t for t in cleaned.split() if t][:5]:
             query = query.or_(f"title.ilike.*{term}*,company_name.ilike.*{term}*,department.ilike.*{term}*")
     if city:
+        # Jobs whose posting named no location stay in their company's city
+        # results; the card labels them so they are never read as confirmed.
         query = query.contains("cities", [city])
+    if location:
+        query = query.eq("location_confirmed", location == "confirmed")
     if experience:
         query = query.eq("experience_level", experience)
     if source:
@@ -75,6 +82,39 @@ def list_jobs(
     rows = query.order("posted_at", desc=True, nullsfirst=False).order("first_seen_at", desc=True) \
         .range(offset, offset + limit - 1).execute().data or []
     return _decorate(rows, user_id, saved_ids)
+
+
+@router.get("/counts")
+def job_counts(user_id: str = Depends(get_current_user_id)) -> dict:
+    """How many open jobs there are per city, split by whether the posting
+    itself named a location.
+
+    `company_only` jobs appear in that city's results but their location is
+    unconfirmed, so they are counted apart from `confirmed` ones and never
+    added into them.
+    """
+    client = get_service_client()
+
+    def count(**filters) -> int:
+        query = _visible(client.table("jobs").select("id", count="exact").eq("status", "open"), user_id)
+        for city in filters.pop("cities", []):
+            query = query.contains("cities", [city])
+        for key, value in filters.items():
+            query = query.eq(key, value)
+        return query.execute().count or 0
+
+    out: dict = {"open": count(), "cities": {}}
+    for city in ("pune", "bengaluru", "remote_india"):
+        out["cities"][city] = {
+            "confirmed": count(cities=[city], location_confirmed=True),
+            "company_only": count(cities=[city], location_confirmed=False),
+        }
+        for level in ("fresher", "internship"):
+            out["cities"][city][level] = {
+                "confirmed": count(cities=[city], location_confirmed=True, experience_level=level),
+                "company_only": count(cities=[city], location_confirmed=False, experience_level=level),
+            }
+    return out
 
 
 @router.get("/{job_id}", response_model=Job)
@@ -103,6 +143,8 @@ def create_job(payload: JobCreate, user_id: str = Depends(get_current_user_id)) 
         "location": payload.location,
         "locations": [payload.location] if payload.location else [],
         "cities": placement.cities,
+        # The user typed the location (or left it out); nothing was inferred.
+        "location_confirmed": bool(payload.location),
         "is_remote": placement.is_remote,
         "description": payload.description,
         "job_url": payload.job_url,

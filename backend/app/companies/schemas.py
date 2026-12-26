@@ -21,6 +21,9 @@ class Company(BaseModel):
     city: str | None = None
     area: str | None = None
     industry: str | None = None
+    company_type: str = "unknown"
+    company_type_evidence: str | None = None
+    company_type_source_url: str | None = None
     size_range: str | None = None
     size_verified: bool = False
     size_evidence: str | None = None
@@ -48,6 +51,13 @@ class Company(BaseModel):
         if self.size_verified and self.size_range:
             return f"{self.size_range} employees"
         return "Size not confirmed"
+
+    @computed_field
+    @property
+    def company_type_label(self) -> str | None:
+        return {"training_institute": "Training institute",
+                "staffing_agency": "Staffing agency",
+                "employer": "Employer"}.get(self.company_type)
 
 
 class CompanyCard(Company):

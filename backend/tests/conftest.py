@@ -14,7 +14,7 @@ import os
 import time
 import uuid
 
-from tests.local_supabase import LOCAL_BACKEND_ENV
+from tests.local_supabase import LOCAL_BACKEND_ENV, assert_test_database  # noqa: F401
 
 # Must run before the app is imported: forces every test to use LOCAL
 # Supabase and no LLM key, whatever the root .env contains (real env vars

@@ -122,8 +122,10 @@ for (const [name, path] of [["Companies", "/companies"], ["Jobs", "/jobs"], ["Pr
     await expect(page.getByRole("heading", { name, level: 1 })).toBeVisible();
     // The long seeded values must really be on the page, or this proves nothing.
     if (path === "/jobs") {
-      await expect(page.getByText("Graduate Engineer Trainee")).toBeVisible();
-      await expect(page.getByRole("link", { name: "Apply on the original site" })).toBeVisible();
+      // Scope to the seeded card: real jobs may also be listed here.
+      const seeded = page.getByTestId("job-card").filter({ hasText: `Graduate Engineer Trainee` }).first();
+      await expect(seeded).toBeVisible();
+      await expect(seeded.getByRole("link", { name: "Apply on the original site" })).toBeVisible();
     }
     if (path === "/companies") {
       await expect(page.getByRole("link", { name: `talent.acquisition.freshers@${DOMAIN}` })).toBeVisible();

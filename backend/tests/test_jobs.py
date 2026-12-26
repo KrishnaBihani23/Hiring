@@ -10,7 +10,9 @@ from pydantic import ValidationError
 from app.core.config import Settings
 from app.jobs.classify import classify_experience, classify_location
 from app.jobs.schemas import JobCreate
-from app.jobs.sources import BoardError, fetch_board
+from app.jobs import careers_text
+from app.web.html import parse_html
+from app.jobs.sources import BoardError, fetch_board, fetch_schema_org
 from tests.fake_web import FakeWeb, fixture_json
 
 GH = "https://boards-api.greenhouse.io/v1/boards/brightloopsample"
@@ -169,3 +171,162 @@ def test_pasted_job_validation():
     with pytest.raises(ValidationError):
         JobCreate(title="x", description="short")
     assert JobCreate(title="x", description="A description that is long enough.", job_url="  ").job_url is None
+
+
+# ------------------------- careers pages without structured data
+def test_jobs_are_read_from_careers_page_text_by_code(settings, web):
+    """Code reads the roles the page lists, and nothing else: no services,
+    no courses, and no general "we are always hiring" line."""
+    result = fetch_schema_org(web.fetcher(settings), "https://textcareers.test/careers")
+    titles = [job.title for job in result.jobs]
+    assert titles == ["Python Developer", "Quality Assurance (QA) Tester", "Operations Intern"]
+
+    page_text = web.fetcher(settings).get("https://textcareers.test/careers", kind="html").text
+    for title in titles:
+        assert title in page_text, "a title that is not on the page was invented"
+
+    python_job = result.jobs[0]
+    # Every job says which page it was read from.
+    assert all(job.source_url == "https://textcareers.test/careers" for job in result.jobs)
+    assert python_job.locations == ["Pune"]
+    assert "2-4 years" in python_job.description
+    assert python_job.job_url == "https://textcareers.test/careers/python-developer"
+    # Nothing is stated for the intern role, so nothing is claimed.
+    intern = result.jobs[2]
+    assert intern.locations == [] and intern.description == ""
+
+
+@pytest.mark.parametrize("line, is_job", [
+    ("Python Developer", True),
+    ("Senior AI/ML Engineer", True),
+    ("Accounts Executive (GST & ITR)", True),
+    ("Operations Intern", True),
+    # Invitations, headings, services and courses are not vacancies.
+    ("We are always hiring", False),
+    ("Current openings", False),
+    ("No current openings", False),
+    ("Send us your resume", False),
+    ("IT Support Services", False),
+    ("AI Agent Development", False),
+    ("Cloud & DevOps", False),
+    ("Advanced Certification in Cloud Computing", False),
+    ("Mission: Social Media Marketing Intern", False),
+    ("Chat with Developer", False),
+    ("Why join us", False),
+    ("We are a friendly team that builds reliable software for engineers.", False),
+])
+def test_only_real_roles_become_jobs(line, is_job):
+    assert careers_text.is_job_title(line) is is_job
+
+
+def test_a_careers_page_with_only_an_invitation_yields_no_jobs(settings, web):
+    page = parse_html(
+        "<html><body><h1>Careers</h1><p>We are always hiring. Send your resume.</p></body></html>",
+        "https://textcareers.test/careers",
+    )
+    assert careers_text.extract_jobs(page, "https://textcareers.test/careers") == []
+
+
+def test_titles_from_the_model_must_appear_on_the_page():
+    page = parse_html(
+        "<html><body><ul><li>Python Developer</li><li>Operations Intern</li></ul></body></html>",
+        "https://textcareers.test/careers",
+    )
+    kept = careers_text.verify_titles(
+        ["Python Developer", "Chief Happiness Officer", "Operations Intern", "We are always hiring"], page)
+    assert kept == ["Python Developer", "Operations Intern"]
+
+
+def test_a_training_institute_page_is_never_read_as_jobs(settings, web):
+    result = fetch_schema_org(web.fetcher(settings), "https://textcareers.test/careers", allow_text=False)
+    assert result.jobs == []
+
+
+def test_the_model_is_only_asked_when_code_finds_nothing(settings, web):
+    """Code first: a page whose roles code can read never reaches the model."""
+    calls: list[str] = []
+
+    def fallback(page, url):
+        calls.append(url)
+        return [{"title": "Invented Role", "location": careers_text.NOT_MENTIONED,
+                 "experience": careers_text.NOT_MENTIONED, "job_url": url, "source_url": url,
+                 "external_id": f"{url}#x"}]
+
+    result = fetch_schema_org(web.fetcher(settings), "https://textcareers.test/careers", llm_fallback=fallback)
+    assert [j.title for j in result.jobs] == ["Python Developer", "Quality Assurance (QA) Tester", "Operations Intern"]
+    assert calls == [], "the model was asked even though code found the roles"
+
+
+def test_the_model_is_asked_when_the_page_text_yields_nothing(settings, web):
+    """This page puts its roles in an image, so code finds none and the model
+    is consulted - but only what is really on the page is kept."""
+    calls: list[str] = []
+
+    def fallback(page, url):
+        calls.append(url)
+        return [{"title": "Support Engineer", "location": careers_text.NOT_MENTIONED,
+                 "experience": careers_text.NOT_MENTIONED, "job_url": url, "source_url": url,
+                 "external_id": f"{url}#support"}]
+
+    result = fetch_schema_org(web.fetcher(settings), "https://textcareers.test/openings", llm_fallback=fallback)
+    assert calls == ["https://textcareers.test/openings"]
+    assert [j.title for j in result.jobs] == ["Support Engineer"]
+    assert result.jobs[0].locations == [] and result.jobs[0].description == ""
+
+
+def test_a_training_institute_never_reaches_the_model(settings, web):
+    calls: list[str] = []
+    result = fetch_schema_org(web.fetcher(settings), "https://textcareers.test/openings",
+                              allow_text=False, llm_fallback=lambda p, u: calls.append(u) or [])
+    assert result.jobs == [] and calls == []
+
+
+# ---------------------------------------------------- unconfirmed locations
+def _row(locations, *, ats="schema_org", company=None):
+    from datetime import datetime, timezone
+
+    from app.jobs.collector import _job_row
+    from app.jobs.sources import RawJob
+
+    raw = RawJob(external_id="x1", title="Backend Developer", description="", locations=list(locations),
+                 remote_flag=False, country=None, employment_type=None, department=None,
+                 job_url="https://textcareers.test/careers", apply_url="https://textcareers.test/careers",
+                 posted_at=None, source_url="https://textcareers.test/careers")
+    board = {"id": "b1", "ats_type": ats, "slug": "textcareers.test", "company_id": "c1"}
+    return _job_row(raw, board, company, "Textcareers", datetime(2026, 12, 26, tzinfo=timezone.utc))
+
+
+PUNE_COMPANY = {"id": "c1", "name": "Textcareers", "status": "verified", "city": "Pune",
+                "company_type": "employer"}
+
+
+def test_a_posting_without_a_location_is_not_a_confirmed_pune_job():
+    """The company's Pune office is confirmed, the job's location is not: the
+    row is kept under Pune but flagged, so it is never counted as confirmed."""
+    row = _row([], company=PUNE_COMPANY)
+    assert row["cities"] == ["pune"]
+    assert row["location_confirmed"] is False
+    assert row["location"] is None and row["locations"] == []
+
+
+def test_a_posting_that_names_its_city_is_confirmed():
+    row = _row(["Pune, India"], company=PUNE_COMPANY)
+    assert row["cities"] == ["pune"] and row["location_confirmed"] is True
+
+
+def test_a_company_city_is_never_borrowed_for_an_ats_board():
+    """Only careers pages fall back to the company's office. A Greenhouse or
+    Lever posting with no location stays out rather than being placed."""
+    assert _row([], ats="greenhouse", company=PUNE_COMPANY) is None
+
+
+def test_an_unconfirmed_pune_job_says_so_instead_of_claiming_a_location():
+    from app.jobs.schemas import Job
+
+    job = Job(id="j1", source="schema_org", title="Backend Developer", cities=["pune"],
+              location_confirmed=False)
+    assert job.location_label == "Pune company, job location not mentioned"
+
+    stated = Job(id="j2", source="lever", title="Backend Developer", location="Pune, India",
+                 cities=["pune"], location_confirmed=True)
+    assert stated.location_label == "Pune, India"

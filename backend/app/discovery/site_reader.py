@@ -27,6 +27,13 @@ from app.web.urls import host_of, registrable_domain, same_site
 _ABOUT_RE = re.compile(r"about|who[-_ ]?we[-_ ]?are|our[-_ ]?story|company|overview", re.I)
 _CONTACT_RE = re.compile(r"contact|reach[-_ ]?us|get[-_ ]?in[-_ ]?touch|locations?|offices?|connect[-_ ]?with", re.I)
 _CAREERS_RE = re.compile(r"careers?|jobs?|join[-_ ]?(?:us|our[-_ ]?team)|work[-_ ]?with[-_ ]?us|hiring|openings|vacanc|life[-_ ]?at|opportunit", re.I)
+# "/job-portal-website-development-company" is a service a company sells,
+# not its careers page. These words next to the keyword rule the page out.
+_NOT_CAREERS_SLUG_RE = re.compile(
+    r"development|services?|company|website|web-?design|portal|software|solutions?|"
+    r"training|course|outsourc|hire-|-hire|consultan",
+    re.I,
+)
 _SKIP_LINK_RE = re.compile(r"\.(?:pdf|jpe?g|png|gif|svg|webp|zip|docx?|xlsx?|pptx?|mp4|mp3)(?:$|\?)|/wp-content/|/feed/?$|/tag/|/category/|/blog/|/news/", re.I)
 
 _PUNE_RE = re.compile(r"\bpune\b|\bpimpri\b|\bchinchwad\b|\bhinj[ae]wadi\b", re.I)
@@ -73,6 +80,30 @@ _NOT_EMPLOYER_RE = re.compile(
     r"top\s+news|latest\s+news|breaking\s+news|news\s+portal|entertainment)\b",
     re.I,
 )
+# What kind of organisation this is. Only set when the site itself says so:
+# an institute that sells courses, or an agency that supplies staff to other
+# companies, is a different thing from an employer hiring for itself.
+_TRAINING_RE = re.compile(
+    r"\b(?:training\s+(?:institute|institutes|center|centre|program(?:me)?s?)|"
+    r"(?:certification|online|offline|classroom)\s+courses?|course\s+(?:fees?|curriculum|content|syllabus)|"
+    r"batch(?:es)?\s+(?:start|starting)|new\s+batch|enroll\s+now|admission(?:s)?\s+open|"
+    r"placement\s+assistance|students?\s+trained|learners?\s+trained|"
+    r"(?:our|the)\s+(?:students|trainees)|demo\s+class|free\s+demo|"
+    r"expert-?led\s+(?:courses?|training)|our\s+courses|corporate\s+training|"
+    r"upskilling\s+(?:courses?|programs?))\b",
+    re.I,
+)
+_STAFFING_RE = re.compile(
+    r"\b(?:staffing\s+(?:agency|services|solutions|company)|recruitment\s+(?:agency|firm|consultancy)|"
+    r"manpower\s+(?:supply|services|consultancy)|contract\s+staffing|staff\s+augmentation|"
+    r"resource\s+augmentation|bench\s+(?:resources?|sharing|strength)|"
+    r"hire\s+(?:pre-?vetted|vetted)\s+(?:talent|developers|candidates)|"
+    r"placement\s+(?:agency|consultancy)|we\s+(?:supply|provide)\s+(?:talent|candidates|manpower)|"
+    r"c2c\s+developers?|bench\s+developers?|deploy\s+your\s+bench|"
+    r"pre-?vetted\s+(?:contract|c2c|bench|profiles?)|hire\s+contract\s+\S+\s+developers?)\b",
+    re.I,
+)
+
 # Search-engine page titles ("Top software company in Pune") are not names.
 _MARKETING_TITLE_RE = re.compile(
     r"\b(?:top|best|leading|cheap|affordable|no\.?\s*1|#1)\b|"
@@ -154,6 +185,9 @@ class SiteReport:
     size_source_url: str | None = None
     meta_description: str = ""
     not_a_company_reason: str | None = None
+    company_type: str = "unknown"
+    company_type_evidence: str | None = None
+    company_type_source_url: str | None = None
     text_for_ai: str = ""
     pages: dict[str, Page] = field(default_factory=dict)  # url -> parsed page (not stored)
 
@@ -176,6 +210,17 @@ def find_ats_boards(text: str) -> list[tuple[str, str]]:
             if slug and slug not in _ATS_SLUG_STOPWORDS and len(slug) <= 80 and (ats, slug) not in found:
                 found.append((ats, slug))
     return found
+
+
+def is_placeholder_phone(digits: str) -> bool:
+    """True for template leftovers such as 1234567890 or 0000000000, which
+    sites publish in a tel: link and which must never be shown as a contact."""
+    core = digits[-10:] if len(digits) > 10 else digits
+    if len(set(core)) <= 2:  # 0000000000, 9999999999, 1212121212
+        return True
+    ascending = "01234567890123456789"
+    descending = "09876543210987654321"
+    return core in ascending or core in descending
 
 
 def classify_email(address: str, company_domain: str) -> str | None:
@@ -267,6 +312,25 @@ def directory_or_not_employer(page: Page) -> str | None:
     return None
 
 
+def classify_company_type(page: Page, url: str) -> tuple[str, str | None, str | None]:
+    """(company_type, evidence, source_url) from the company's own page.
+
+    Only the site's own words decide. Without them the type stays 'unknown'
+    rather than guessing, so nothing is labelled on no evidence.
+    """
+    headline = " ".join([page.title, page.meta.get("description", ""),
+                         page.meta.get("og:description", ""), page.meta.get("og:title", "")])
+    for kind, pattern in (("training_institute", _TRAINING_RE), ("staffing_agency", _STAFFING_RE)):
+        match = pattern.search(headline)
+        if match:
+            return kind, _snippet(match.group(0)), url
+        hits = [m for m in pattern.finditer("\n".join(page.lines[:200]))]
+        if len({m.group(0).lower() for m in hits}) >= 2:
+            line = next((line for line in page.lines if pattern.search(line)), hits[0].group(0))
+            return kind, _snippet(line), url
+    return "unknown", None, None
+
+
 def find_pune_evidence(page: Page) -> tuple[str, str | None] | None:
     """(evidence text, area) from the page, or None."""
     # Structured address first.
@@ -316,8 +380,9 @@ def _pick_links(home: Page, domain: str, budget: int) -> list[str]:
             continue
         path = link.url.split(host_of(link.url), 1)[-1]
         label = f"{path} {link.text}"
-        for bucket, pattern in (("careers", _CAREERS_RE), ("contact", _CONTACT_RE), ("about", _ABOUT_RE)):
-            if pattern.search(label):
+        for bucket, matches in (("careers", _is_careers_path(label)), ("contact", bool(_CONTACT_RE.search(label))),
+                                ("about", bool(_ABOUT_RE.search(label)))):
+            if matches:
                 if link.url.rstrip("/") != home.url.rstrip("/") and link.url not in buckets[bucket]:
                     buckets[bucket].append(link.url)
                 break
@@ -366,15 +431,30 @@ def read_site(domain: str, fetcher: Fetcher, max_pages: int = 6) -> SiteReport:
     return report
 
 
+def _is_careers_path(path: str) -> bool:
+    return bool(_CAREERS_RE.search(path)) and not _NOT_CAREERS_SLUG_RE.search(path)
+
+
 def _page_kind(url: str, home_url: str) -> str:
     if url == home_url:
         return "home"
     path = url.split(host_of(url), 1)[-1]
-    if _CAREERS_RE.search(path):
+    if _is_careers_path(path):
         return "careers"
     if _CONTACT_RE.search(path):
         return "contact"
     return "about"
+
+
+def _set_company_type(report: SiteReport, home: Page) -> None:
+    """Training institute or staffing agency when the site says so; otherwise
+    'employer' once the site shows it hires for itself, else 'unknown'."""
+    for url, page in [(home.url, home)] + [(u, p) for u, p in report.pages.items() if p is not home]:
+        kind, evidence, source = classify_company_type(page, url)
+        if kind != "unknown":
+            report.company_type, report.company_type_evidence, report.company_type_source_url = kind, evidence, source
+            return
+    report.company_type = "unknown"
 
 
 def _extract(report: SiteReport, home: Page) -> None:
@@ -382,6 +462,7 @@ def _extract(report: SiteReport, home: Page) -> None:
     report.name = _company_name(home, domain)
     report.meta_description = home.meta.get("description") or home.meta.get("og:description") or ""
     report.not_a_company_reason = directory_or_not_employer(home)
+    _set_company_type(report, home)
     pages = list(report.pages.items())
     kinds = {url: _page_kind(url, home.url) for url, _ in pages}
     # Contact pages first: that is where an office address is published.
@@ -410,7 +491,10 @@ def _extract(report: SiteReport, home: Page) -> None:
                 break
     if not report.careers_url:
         for link in home.links:
-            if same_site(link.url, domain) and _CAREERS_RE.search(f"{link.url} {link.text}") and not _SKIP_LINK_RE.search(link.url):
+            if (same_site(link.url, domain) and _is_careers_path(f"{link.url} {link.text}")
+                    and not _SKIP_LINK_RE.search(link.url)
+                    # The home page is not a careers page, however the link is labelled.
+                    and link.url.rstrip("/") != home.url.rstrip("/")):
                 report.careers_url = link.url
                 break
     if not report.careers_url and report.ats_boards:
@@ -456,9 +540,17 @@ def _extract(report: SiteReport, home: Page) -> None:
         values += [text[a:b].strip() for a, b in _phone_spans(text)]
         for value in values:
             digits = re.sub(r"\D", "", value)
+            if is_placeholder_phone(digits):
+                continue
             if 10 <= len(digits) <= 13 and not any(re.sub(r"\D", "", p.value)[-10:] == digits[-10:] for p in phones):
                 phones.append(FoundPhone(value=re.sub(r"\s+", " ", value).strip()[:30], source_url=url))
     report.phones = phones[:3]
+
+    # Still no stated type: a site that publishes its own openings or a
+    # hiring inbox is an employer. Otherwise it stays 'unknown'.
+    if report.company_type == "unknown" and (report.careers_url
+                                             or any(e.purpose == "hiring" for e in report.emails)):
+        report.company_type = "employer"
 
     # Text for the AI (industry, size, description): home + about first.
     parts = [home.title, report.meta_description]

@@ -12,9 +12,10 @@ interface Filters {
   size: string;
   q: string;
   withHrEmail: boolean;
+  includeTraining: boolean;
 }
 
-const EMPTY: Filters = { city: "", area: "", industry: "", size: "", q: "", withHrEmail: false };
+const EMPTY: Filters = { city: "", area: "", industry: "", size: "", q: "", withHrEmail: false, includeTraining: false };
 const FEW_RESULTS = 5;
 const SIZE_OPTIONS = [
   { value: "small", label: "Small (1-50)" },
@@ -44,6 +45,7 @@ export function Companies() {
     if (filters.size) params.set("size", filters.size);
     if (filters.q.trim()) params.set("q", filters.q.trim());
     if (filters.withHrEmail) params.set("with_hr_email", "true");
+    if (filters.includeTraining) params.set("include_training", "true");
     let cancelled = false;
     const timer = window.setTimeout(() => {
       apiFetch<Company[]>(`/companies?${params.toString()}`)
@@ -71,8 +73,8 @@ export function Companies() {
       <div>
         <h1 className="text-2xl font-semibold text-slate-900">Companies</h1>
         <p className="text-sm text-slate-600">
-          Small and medium companies with an office in Pune, confirmed on their own websites. Contacts are only
-          those the company publishes for business or hiring.
+          Companies with an office in Pune, confirmed on their own websites. Contacts are only those the company
+          publishes for business or hiring. Training institutes are hidden unless you ask for them.
         </p>
       </div>
 
@@ -109,10 +111,17 @@ export function Companies() {
           Name
           <input className={select} value={filters.q} onChange={(e) => set("q", e.target.value)} placeholder="Search by name" />
         </label>
-        <label className="flex items-end gap-2 pb-2 text-sm text-slate-700">
-          <input type="checkbox" checked={filters.withHrEmail} onChange={(e) => set("withHrEmail", e.target.checked)} />
-          Has an HR email
-        </label>
+        <div className="flex flex-col justify-end gap-1 pb-1 text-sm text-slate-700">
+          <label className="flex items-center gap-2">
+            <input type="checkbox" checked={filters.withHrEmail} onChange={(e) => set("withHrEmail", e.target.checked)} />
+            Has an HR email
+          </label>
+          <label className="flex items-center gap-2">
+            <input type="checkbox" checked={filters.includeTraining}
+              onChange={(e) => set("includeTraining", e.target.checked)} />
+            Show training institutes
+          </label>
+        </div>
       </form>
 
       {error && <p role="alert" className="text-sm text-red-600">Could not load companies: {error}</p>}

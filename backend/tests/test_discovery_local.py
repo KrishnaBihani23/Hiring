@@ -96,9 +96,7 @@ def db(ns):
     yield client, created_runs, searches
     for domain in TEST_DOMAINS:
         client.table("companies").delete().eq("domain", domain).execute()
-    queries = {q for s in searches for q in s.queries}
-    if queries:
-        client.table("discovery_queries").delete().in_("query", sorted(queries)).execute()
+    client.table("discovery_queries").delete().like("query", f"{ns}%").execute()
     client.table("service_usage").delete().like("kind", f"{ns}%").execute()
     if created_runs:
         client.table("discovery_runs").delete().in_("id", created_runs).execute()
@@ -161,7 +159,8 @@ def test_discovery_saves_verified_pune_companies_with_published_contacts(db, set
     for domain in ("naukri.com", "justdial.com", "linkedin.com"):
         assert _company(client, domain) is None
     # Nothing from the search results is stored except the query that ran.
-    saved_query = client.table("discovery_queries").select("*").eq("query", search.queries[0]).execute().data[0]
+    saved_query = client.table("discovery_queries").select("*") \
+        .eq("query", service.query_key(settings, search.queries[0])).execute().data[0]
     assert set(saved_query) == {"query", "last_run_at", "results", "new_sites"}
 
 
@@ -203,6 +202,22 @@ def test_llm_limits_skip_the_ai_but_still_save_companies(db, settings, update, e
     assert llm.calls == [] and stats.limit_hit == expected
     bright = _company(client, "brightloop.test")
     assert bright["status"] == "verified" and bright["industry"] is None and bright["size_range"] == "11-50"
+
+
+def test_discovery_cannot_spend_the_user_ai_budget(db, settings):
+    """Background work has its own budget: an exhausted user budget must not
+    stop discovery, and discovery must not draw the user's budget down."""
+    client, _, searches = db
+    # No user budget left at all, but discovery's own budget is untouched.
+    starved = settings.model_copy(update={"user_daily_llm_token_limit": 0, "user_daily_llm_cost_limit_usd": 0.0})
+    llm = company_llm()
+    stats = _discover(client, starved, FakeWeb(), FakeSearch(), searches, llm)
+    assert stats.limit_hit is None and llm.calls, "discovery was blocked by the user budget"
+
+    usage = client.table("service_usage").select("kind,amount").like("kind", f"{settings.usage_namespace}%").execute().data
+    spent = {row["kind"].split(":")[-1]: float(row["amount"]) for row in usage if "llm_tokens" in row["kind"]}
+    assert spent.get("discovery", 0) > 0, "discovery budget was not charged"
+    assert "user" not in spent, "background work charged the user budget"
 
 
 def test_search_failure_that_cannot_recover_stops_the_run(db, settings):

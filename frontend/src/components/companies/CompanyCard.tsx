@@ -54,6 +54,12 @@ export function CompanyCard({ company, extraActions }: CompanyCardProps) {
           <p className="text-sm text-slate-500">
             {[company.area, company.city].filter(Boolean).join(", ")}
             {company.industry_label && <> · {company.industry_label}</>}
+            {company.company_type_label && company.company_type !== "employer" && (
+              <> · <span className="rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-700">
+                {company.company_type_label}
+                {company.company_type_source_url && <> <SourceLink url={company.company_type_source_url} /></>}
+              </span></>
+            )}
             {" · "}
             {company.size_verified && company.size_source_url ? (
               <span>

@@ -57,10 +57,17 @@ def list_companies(
     size: Literal["small", "medium", "large", "unconfirmed"] | None = None,
     q: str | None = Query(None, max_length=80),
     with_hr_email: bool = False,
+    company_type: Literal["employer", "training_institute", "staffing_agency", "unknown"] | None = None,
+    include_training: bool = False,
     user_id: str = Depends(get_current_user_id),
 ) -> list[dict]:
     client = get_service_client()
     query = client.table("companies").select("*").eq("status", "verified")
+    if company_type:
+        query = query.eq("company_type", company_type)
+    elif not include_training:
+        # Training institutes sell courses rather than hire; hidden unless asked for.
+        query = query.neq("company_type", "training_institute")
     if city:
         query = query.eq("city", city)
     if area:
@@ -87,11 +94,14 @@ def list_companies(
 def filters(user_id: str = Depends(get_current_user_id)) -> dict:
     """Areas and industries that verified companies actually have."""
     client = get_service_client()
-    rows = client.table("companies").select("city,area,industry").eq("status", "verified").limit(5000).execute().data or []
+    rows = client.table("companies").select("city,area,industry,company_type").eq("status", "verified") \
+        .limit(5000).execute().data or []
     return {
         "cities": sorted({r["city"] for r in rows if r.get("city")}),
         "areas": sorted({r["area"] for r in rows if r.get("area")}),
         "industries": sorted({r["industry"] for r in rows if r.get("industry")}),
+        "company_types": sorted({r["company_type"] for r in rows if r.get("company_type")}),
+        "training_institutes": sum(1 for r in rows if r.get("company_type") == "training_institute"),
     }
 
 

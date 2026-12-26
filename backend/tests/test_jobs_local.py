@@ -73,8 +73,7 @@ def db(ns):
         client.table("job_boards").delete().in_("id", ids).execute()
     for domain in TEST_DOMAINS:
         client.table("companies").delete().eq("domain", domain).execute()
-    client.table("discovery_queries").delete().like("query", "board:%").gte(
-        "last_run_at", (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()).in_("query", queries or ["-"]).execute()
+    client.table("discovery_queries").delete().like("query", f"{ns}board:%").execute()
     client.table("service_usage").delete().like("kind", f"{ns}%").execute()
 
 
@@ -232,12 +231,25 @@ def test_due_boards_are_claimed_and_refreshed(db, settings):
     client, _ = db
     due = _board(client, "greenhouse", "brightloopsample", _company(client)["id"])
     later = _board(client, "lever", "quietgearssample")
-    client.table("job_boards").update({"next_fetch_at": (datetime.now(timezone.utc) + timedelta(hours=5)).isoformat()}) \
-        .eq("id", later["id"]).execute()
-    web = make_web()
-    assert collector.refresh_due_boards(client, settings, web.fetcher(settings), limit=50)
-    assert _reload(client, due)["last_success_at"] and _reload(client, later)["last_success_at"] is None
-    assert not any("lever" in u for u in web.urls())
+    soon = (datetime.now(timezone.utc) + timedelta(hours=5)).isoformat()
+    client.table("job_boards").update({"next_fetch_at": soon}).eq("id", later["id"]).execute()
+    # Park every other board this test does not own, so a real board in this
+    # local database is never claimed (and never fetched from the fake web).
+    mine = [due["id"], later["id"]]
+    parked = [b for b in client.table("job_boards").select("id,next_fetch_at").execute().data
+              if b["id"] not in mine]
+    for board in parked:
+        client.table("job_boards").update({"next_fetch_at": soon}).eq("id", board["id"]).execute()
+    try:
+        web = make_web()
+        assert collector.refresh_due_boards(client, settings, web.fetcher(settings), limit=50)
+        assert _reload(client, due)["last_success_at"] and _reload(client, later)["last_success_at"] is None
+        assert not any("quietgearssample" in u for u in web.urls())
+        assert not any("lever.co" in u for u in web.urls())
+    finally:
+        for board in parked:
+            client.table("job_boards").update({"next_fetch_at": board["next_fetch_at"]}) \
+                .eq("id", board["id"]).execute()
 
 
 # ---------------------------------------------------------- finding boards
@@ -324,10 +336,17 @@ def test_jobs_api_search_filters_and_saved_jobs(db, settings, api, users):
     collector.refresh_board(client, settings, make_web().fetcher(settings), lever)
     (a_id, a, _), _ = users
 
+    # Scope every call to this test's two fictional companies by name, so the
+    # assertions hold whatever else the local database already contains.
     def titles(**params):
-        res = api.get("/jobs", headers=a, params={"limit": 100, **params})
-        assert res.status_code == 200, res.text
-        return {j["title"] for j in res.json() if j["company_name"] in ("Brightloop Software", "Quietgearssample")}
+        found: set[str] = set()
+        for name in ("brightloop", "quietgearssample"):
+            search = f"{name} {params['q']}" if params.get("q") else name
+            res = api.get("/jobs", headers=a, params={"limit": 100, **params, "q": search})
+            assert res.status_code == 200, res.text
+            found |= {j["title"] for j in res.json()
+                      if j["company_name"] in ("Brightloop Software", "Quietgearssample")}
+        return found
 
     assert titles(city="pune") == {"Software Engineer Intern", "Graduate Engineer Trainee", "Embedded Firmware Intern"}
     assert titles(city="bengaluru") == {"Senior Backend Engineer", "QA Engineer"}
@@ -340,7 +359,8 @@ def test_jobs_api_search_filters_and_saved_jobs(db, settings, api, users):
     assert titles(q="intern firmware") == {"Embedded Firmware Intern"}
     assert titles(q="brightloop analyst") == {"Data Analyst"}
 
-    job = next(j for j in api.get("/jobs", headers=a, params={"q": "trainee"}).json() if j["company_name"] == "Brightloop Software")
+    job = next(j for j in api.get("/jobs", headers=a, params={"q": "brightloop trainee"}).json()
+               if j["company_name"] == "Brightloop Software")
     detail = api.get(f"/jobs/{job['id']}", headers=a).json()
     assert detail["apply_url"].startswith("https://job-boards.greenhouse.io/") and detail["last_checked_at"]
     assert detail["experience_evidence"] and not detail["is_saved"]

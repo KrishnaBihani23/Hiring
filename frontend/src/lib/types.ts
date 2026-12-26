@@ -91,6 +91,8 @@ export interface Job {
   title: string;
   description: string | null;
   location: string | null;
+  location_label: string | null;
+  location_confirmed: boolean;
   locations: string[];
   cities: JobCity[];
   is_remote: boolean;
@@ -135,6 +137,10 @@ export interface Company {
   size_range: string | null;
   size_verified: boolean;
   size_label: string;
+  company_type: "employer" | "training_institute" | "staffing_agency" | "unknown";
+  company_type_label: string | null;
+  company_type_evidence: string | null;
+  company_type_source_url: string | null;
   size_evidence: string | null;
   size_source_url: string | null;
   description: string | null;
@@ -190,4 +196,18 @@ export interface Application {
   status: string;
   notes: string | null;
   created_at: string | null;
+}
+
+/** Open-job counts per city, kept apart by whether the posting named a
+ *  location. `company_only` is never added into `confirmed`. */
+export interface JobCityCount {
+  confirmed: number;
+  company_only: number;
+  fresher: { confirmed: number; company_only: number };
+  internship: { confirmed: number; company_only: number };
+}
+
+export interface JobCounts {
+  open: number;
+  cities: Record<string, JobCityCount>;
 }

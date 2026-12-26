@@ -243,6 +243,13 @@ contacts. Code lives in `backend/app/discovery`, `app/web` and `app/search`.
    directory, company database, job portal, property marketplace, city guide
    or news site is rejected (`directory_or_portal`), as is lodging such as a
    PG or hostel (`not_an_employer`). These rejections skip the AI step.
+   Each company also gets a **type** - `employer`, `training_institute`,
+   `staffing_agency` or `unknown` - set only from the site's own words, with
+   the quote and its page stored. Training institutes sell courses rather
+   than hire, so the Companies page hides them unless "Show training
+   institutes" is ticked, and their careers pages are never read as jobs.
+   A size is only ever shown with proof, so a company with no stated
+   headcount can never appear under the small or medium filter.
 4. **By code**: the company name (search-engine page titles such as
    "Top software company in Pune" are not used as a name), emails, phones,
    contact form, careers page, job-board links, and the size only when the
@@ -264,6 +271,22 @@ contacts. Code lives in `backend/app/discovery`, `app/web` and `app/search`.
    (`DISCOVERY_DAILY_SEARCH_LIMIT`), AI tokens and AI cost (when prices are
    set). A user may start `DISCOVERY_USER_RUNS_PER_DAY` searches a day from
    the Companies page when a filter shows few results.
+
+### AI budgets
+
+Three daily budgets, counted across all users and kept apart
+(`backend/app/core/budget.py`):
+
+| Budget | Spent by | Limits |
+|---|---|---|
+| `user` | resume extraction a signed-in person asked for | `USER_DAILY_LLM_TOKEN_LIMIT`, `USER_DAILY_LLM_COST_LIMIT_USD` |
+| `discovery` | company discovery in the background | `DISCOVERY_DAILY_LLM_TOKEN_LIMIT`, `DISCOVERY_DAILY_LLM_COST_LIMIT_USD` |
+| `jobs` | reading careers pages in the background | `JOBS_DAILY_LLM_TOKEN_LIMIT`, `JOBS_DAILY_LLM_COST_LIMIT_USD` |
+
+Background work can never spend the user budget: each area books against its
+own counter, so a busy crawl cannot stop someone uploading a resume, and a
+user's uploads cannot starve the crawl. Cost limits apply only when
+`LLM_*_COST_PER_MTOK` are set.
 
 Run it now instead of waiting for the worker:
 
@@ -346,10 +369,91 @@ cd backend
 .venv\Scripts\python.exe -m scripts.collect_jobs --no-search  # refresh known boards only
 ```
 
+### Careers pages without structured data
+
+When a company's careers page publishes no schema.org `JobPosting`, the open
+roles are read from the page text by **code** first
+(`backend/app/jobs/careers_text.py`), under the same robots.txt, rate, size
+and address limits as the rest of the crawler. A line is only kept when it
+names a role, ends on that role, and is not an invitation ("we are always
+hiring"), a heading, a service the company sells or a course it teaches - so
+a page that only invites applications produces no jobs at all. Every title
+must appear on the page word for word, and each job stores the `source_url`
+it was read from. Anything the page does not state is left as **not
+mentioned**, never guessed.
+
+A role on a company whose Pune office is confirmed is shown under Pune from
+that confirmed address, but it is **not** a confirmed job location: the
+posting itself said nothing. Those rows carry `location_confirmed = false`,
+are labelled **"Pune company, job location not mentioned"** wherever a
+location would appear, and are counted apart from jobs whose own posting
+named the city - `GET /jobs/counts` returns `confirmed` and `company_only`
+side by side and never adds them together. They stay in Pune results, and
+`GET /jobs?location=confirmed|company_only` narrows to either group.
+Matching treats them as a partial location match only, with lower
+confidence.
+
+The model is asked **only** when code finds nothing (a page that puts its
+roles in an image, say), inside the `jobs` AI budget, and everything it
+returns goes through the same word-for-word check before it is kept.
+
+## Job matching
+
+`POST /matching/run` scores every open job a user can see against their own
+profile items and job preferences, and saves the result in `job_matches`.
+**No model is called**: the score is built by code
+(`backend/app/matching/engine.py`) so every point of it can be explained, and
+one run covers hundreds of jobs at no AI cost. Each person may run it
+`MATCHING_RUNS_PER_USER_PER_DAY` times a day, counted on their own key.
+
+The score is a weighted average of five parts - skills (0.40), role (0.20),
+location (0.20), experience (0.15) and job type (0.05) - and each part stores
+the reason behind it and the evidence it used. Evidence is only ever a value
+that really appears on the user's profile or in the posting.
+
+### Missing information
+
+A part that **cannot be judged** - a posting with no requirements, no stated
+experience level, no job type, or a profile with no preferences - is left out
+of the score instead of being counted as zero, listed in
+`missing_information` as *not mentioned*, and lowers the confidence
+(`high` / `medium` / `low` follows how much of the weight could be judged).
+A job is never marked down for what its posting failed to say.
+
+### Jobs with no stated location
+
+`location_match` is stored beside the score:
+
+| value | meaning |
+| --- | --- |
+| `confirmed` | the posting named a location the user wants |
+| `company_only` | the city came from the company record; the posting said nothing |
+| `none` | the job is somewhere the user did not ask for |
+| `unknown` | neither side said enough |
+
+A `company_only` job scores **half** the location part, never full, its
+reason reads "Pune company, job location not mentioned", the gap is added to
+`missing_information`, and the confidence is pushed down one step - so such a
+job can never reach high confidence on an otherwise perfect match.
+`GET /matching/matches?location_match=company_only` lists them on their own.
+
 ## Testing
 
-Everything runs against **local** Supabase only (`conftest.py` and
-`playwright.config.ts` force local values over the root `.env`).
+Tests run against a **separate, throwaway Supabase stack** (project
+`hiring-test`, API 54421, database 54422) with its own database, storage and
+auth users. The dev stack on 54321 and any cloud project are off limits:
+
+```bash
+powershell -File scripts/start-test-db.ps1        # start it (add -Reset to wipe test data)
+```
+
+The suite **refuses to start** if it is pointed anywhere else. It checks both
+the address (must be a local test port, never 54321/54322, never a cloud
+host) and the database itself, which must contain the `test_database_marker`
+row that `start-test-db.ps1` writes. Dev and cloud databases have no such
+marker, so a mistake stops the run instead of changing real data
+(`tests/test_test_database_guard.py`). If the test stack is not running, the
+tests that need a database are skipped, never silently pointed at dev.
 
 ```bash
 cd backend

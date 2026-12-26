@@ -17,6 +17,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
+from app.jobs import careers_text
 from app.web.fetcher import FetchError, Fetcher
 from app.web.html import iter_json_ld, json_ld_types, parse_html
 from app.web.urls import normalize_url, registrable_domain
@@ -50,6 +51,7 @@ class RawJob:
     job_url: str | None = None
     apply_url: str | None = None
     posted_at: str | None = None
+    source_url: str | None = None  # the page this job was read from
 
 
 @dataclass
@@ -236,8 +238,15 @@ def _place_text(place) -> list[str]:
     return out
 
 
-def fetch_schema_org(fetcher: Fetcher, careers_url: str) -> BoardResult:
-    """JobPosting JSON-LD on the careers page itself (no other pages)."""
+def fetch_schema_org(fetcher: Fetcher, careers_url: str, allow_text: bool = True,
+                     llm_fallback=None) -> BoardResult:
+    """Open roles on the careers page itself (no other pages).
+
+    JobPosting JSON-LD first. When the page has none, the roles it lists in
+    plain text are read by code (app/jobs/careers_text.py) under the same
+    robots.txt, rate, size and address limits. ``allow_text`` is False for a
+    training institute, whose careers page lists courses, not vacancies.
+    """
     domain = registrable_domain(careers_url.split("/")[2]) if "//" in careers_url else None
     try:
         result = fetcher.get(careers_url, kind="html", check_robots=True, stay_on_site=domain)
@@ -272,6 +281,26 @@ def fetch_schema_org(fetcher: Fetcher, careers_url: str) -> BoardResult:
             employment_type=employment or None,
             job_url=url, apply_url=url,
             posted_at=_iso(node.get("datePosted")),
+        ))
+    if jobs or not allow_text:
+        return BoardResult(jobs=jobs[:MAX_JOBS_PER_BOARD])
+
+    # No structured data: read what the page itself lists.
+    items = careers_text.extract_jobs(page, result.url)
+    if not items and llm_fallback is not None:
+        # Only when code found nothing, and only inside the jobs AI budget.
+        items = llm_fallback(page, result.url)
+    for item in items:
+        location = item["location"]
+        experience = item["experience"]
+        details = [f"Experience: {experience}"] if experience != careers_text.NOT_MENTIONED else []
+        jobs.append(RawJob(
+            external_id=item["external_id"],
+            title=item["title"],
+            description=" ".join(details),
+            locations=[location] if location != careers_text.NOT_MENTIONED else [],
+            job_url=item["job_url"], apply_url=item["job_url"],
+            source_url=item["source_url"],
         ))
     return BoardResult(jobs=jobs[:MAX_JOBS_PER_BOARD])
 

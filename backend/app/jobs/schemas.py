@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, computed_field, field_validator
 
 
 class JobCreate(BaseModel):
@@ -37,6 +37,7 @@ class Job(BaseModel):
     location: str | None = None
     locations: list[str] = []
     cities: list[str] = []
+    location_confirmed: bool = True
     is_remote: bool = False
     employment_type: str | None = None
     experience_level: Literal["fresher", "internship"] | None = None
@@ -56,3 +57,20 @@ class Job(BaseModel):
     created_at: str | None = None
     is_saved: bool = False
     is_mine: bool = False
+
+    @computed_field
+    @property
+    def location_label(self) -> str | None:
+        """What to show where a location would go.
+
+        When the posting named no location, the city comes from the company
+        record alone, so the card says so plainly instead of claiming the job
+        is in Pune.
+        """
+        if self.location:
+            return self.location
+        if self.location_confirmed:
+            return None
+        if "pune" in self.cities:
+            return "Pune company, job location not mentioned"
+        return "Location not mentioned"

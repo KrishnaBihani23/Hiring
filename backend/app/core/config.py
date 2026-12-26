@@ -70,9 +70,20 @@ class Settings(BaseSettings):
     discovery_searches_per_run: int = 12
     discovery_max_sites_per_run: int = 40
     discovery_daily_search_limit: int = 150  # Tavily credits per day, all users
+    # One AI budget per area, per day, across all users. Background work
+    # (discovery, jobs) can never spend the user budget - see core/budget.py.
+    # The *_cost limits are used only if LLM_*_COST_PER_MTOK are set.
+    user_daily_llm_token_limit: int = 300_000
+    user_daily_llm_cost_limit_usd: float = 0.50
     discovery_daily_llm_token_limit: int = 300_000
-    discovery_daily_llm_cost_limit_usd: float = 0.50  # used only if LLM_*_COST_PER_MTOK are set
+    discovery_daily_llm_cost_limit_usd: float = 0.50
+    jobs_daily_llm_token_limit: int = 200_000
+    jobs_daily_llm_cost_limit_usd: float = 0.35
     discovery_user_runs_per_day: int = 3
+    # Matching. It calls no model, so the only limits are how many jobs one
+    # run looks at and how often a person may ask for a fresh run.
+    matching_max_jobs_per_run: int = 500
+    matching_runs_per_user_per_day: int = 20
     discovery_query_cooldown_days: int = 30
     company_recheck_days: int = 7
     company_recheck_batch: int = 3

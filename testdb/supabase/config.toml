@@ -1,0 +1,42 @@
+# A second, throwaway Supabase stack used ONLY by automated tests.
+#
+# Separate project_id and ports, so it has its own database, its own storage
+# and its own auth users: a test run can never touch the dev stack on 54321
+# or any cloud project. Start it with scripts/start-test-db.ps1.
+project_id = "hiring-test"
+
+[api]
+enabled = true
+port = 54421
+schemas = ["public", "storage", "graphql_public"]
+
+[db]
+port = 54422
+major_version = 17
+
+[studio]
+enabled = false
+
+[auth]
+enabled = true
+site_url = "http://127.0.0.1:5174"
+additional_redirect_urls = ["http://127.0.0.1:5174"]
+enable_signup = false
+
+[auth.email]
+enable_confirmations = false
+
+[storage]
+enabled = true
+
+[realtime]
+enabled = false
+
+[analytics]
+enabled = false
+
+# The dev stack already holds the default inbucket port (54324), and tests do
+# not read mail, so the test stack runs without it.
+[local_smtp]
+enabled = false
+port = 54424

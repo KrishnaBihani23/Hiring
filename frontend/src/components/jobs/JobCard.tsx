@@ -43,8 +43,23 @@ export function JobCard({ job, onToggleSave, onDelete }: JobCardProps) {
           </h3>
           <p className="text-sm text-slate-600">
             {job.company_name ?? "Unknown company"}
-            {job.cities.length > 0 && <> · {job.cities.map((c) => CITY_LABEL[c] ?? c).join(", ")}</>}
-            {job.location && <span className="text-slate-400"> ({job.location})</span>}
+            {job.location_confirmed ? (
+              <>
+                {job.cities.length > 0 && <> · {job.cities.map((c) => CITY_LABEL[c] ?? c).join(", ")}</>}
+                {job.location && <span className="text-slate-400"> ({job.location})</span>}
+              </>
+            ) : (
+              /* The posting named no location: say so rather than show a city
+                 the job was never confirmed to be in. */
+              job.location_label && (
+                <>
+                  {" · "}
+                  <span className="text-amber-700" data-testid="job-location-unconfirmed">
+                    {job.location_label}
+                  </span>
+                </>
+              )
+            )}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-1 text-xs">

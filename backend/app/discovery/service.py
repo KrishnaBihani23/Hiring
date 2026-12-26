@@ -12,6 +12,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
+from app.core.budget import DISCOVERY, claim_llm_budget, consume, llm_cost
 from app.core.config import Settings
 from app.discovery.ai_profile import CompanyProfile, classify_company
 from app.discovery.queries import CITY, build_queries
@@ -41,15 +42,14 @@ def _iso(dt: datetime) -> str:
 
 
 # ------------------------------------------------------------------- limits
-def consume(client, settings: Settings, kind: str, amount: float, limit: float) -> bool:
-    """Adds to today's counter if it stays within the limit."""
-    result = client.rpc("usage_consume", {"p_kind": settings.usage_namespace + kind, "p_amount": amount,
-                                          "p_limit": limit}).execute()
-    return bool(result.data)
+def query_key(settings: Settings, query: str) -> str:
+    """The key a search is recorded under. The namespace is empty in normal
+    use and set in tests, so test runs keep their own search history."""
+    return f"{settings.usage_namespace}{query}"
 
 
-def llm_cost(settings: Settings, input_tokens: int, output_tokens: int) -> float:
-    return (input_tokens * settings.llm_input_cost_per_mtok + output_tokens * settings.llm_output_cost_per_mtok) / 1e6
+# Counters and the AI budget live in core/budget.py: discovery spends only
+# its own background budget, never the user's.
 
 
 @dataclass
@@ -69,14 +69,10 @@ def _ai_profile(client, settings: Settings, llm: LLMProvider | None, report: Sit
     if llm is None or not report.text_for_ai.strip():
         return None
     text = report.text_for_ai[: settings.company_llm_max_input_chars]
-    estimate = len(text) // 4 + 700 + settings.company_llm_max_output_tokens
-    if not consume(client, settings, "llm_tokens", estimate, settings.discovery_daily_llm_token_limit):
-        stats.limit_hit = stats.limit_hit or "daily_llm_limit_reached"
-        return None
-    priced = settings.llm_input_cost_per_mtok > 0 or settings.llm_output_cost_per_mtok > 0
-    if priced and not consume(client, settings, "llm_usd", llm_cost(settings, estimate, settings.company_llm_max_output_tokens),
-                              settings.discovery_daily_llm_cost_limit_usd):
-        stats.limit_hit = stats.limit_hit or "daily_llm_cost_limit_reached"
+    estimate = len(text) // 4 + 700
+    refused = claim_llm_budget(client, settings, DISCOVERY, estimate, settings.company_llm_max_output_tokens)
+    if refused:
+        stats.limit_hit = stats.limit_hit or refused
         return None
     try:
         profile = classify_company(llm, text, max_input_chars=settings.company_llm_max_input_chars,
@@ -141,6 +137,9 @@ def save_company(client, settings: Settings, domain: str, report: SiteReport, pr
         "status_reason": None if verified else (report.not_a_company_reason or "pune_not_confirmed"),
         "pune_evidence_url": report.pune_evidence_url,
         "pune_evidence_text": report.pune_evidence_text,
+        "company_type": report.company_type,
+        "company_type_evidence": report.company_type_evidence,
+        "company_type_source_url": report.company_type_source_url,
         "careers_url": report.careers_url,
         "contact_form_url": report.contact_form_url,
         "ats_type": first_board[0],
@@ -221,12 +220,16 @@ def candidate_domains(results) -> list[str]:
 
 
 def _fresh_queries(client, settings: Settings, queries: list[str]) -> list[str]:
+    """Drops queries already run inside the cooldown. Keys carry the usage
+    namespace, so a test run never sees (or sets) the real search history."""
     since = _iso(_now() - timedelta(days=settings.discovery_query_cooldown_days))
+    keys = {query_key(settings, q): q for q in queries}
     recent: set[str] = set()
-    for start in range(0, len(queries), 50):
-        chunk = queries[start:start + 50]
+    key_list = list(keys)
+    for start in range(0, len(key_list), 50):
+        chunk = key_list[start:start + 50]
         rows = client.table("discovery_queries").select("query").in_("query", chunk).gte("last_run_at", since).execute()
-        recent.update(r["query"] for r in rows.data or [])
+        recent.update(keys[r["query"]] for r in rows.data or [] if r["query"] in keys)
     return [q for q in queries if q not in recent]
 
 
@@ -285,7 +288,8 @@ def run_discovery(client, settings: Settings, run: dict, search: SearchProvider 
             if progress:
                 progress(stats)
         client.table("discovery_queries").upsert(
-            {"query": query, "last_run_at": _iso(_now()), "results": len(results), "new_sites": new_sites},
+            {"query": query_key(settings, query), "last_run_at": _iso(_now()), "results": len(results),
+             "new_sites": new_sites},
             on_conflict="query").execute()
         if progress:
             progress(stats)

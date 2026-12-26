@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { apiFetch } from "../lib/api";
 import { linkedInJobSearchUrl } from "../lib/linkedin";
-import type { Company, Job, JobCity } from "../lib/types";
+import type { Company, Job, JobCity, JobCounts } from "../lib/types";
 import { EmptyState } from "../components/EmptyState";
 import { JobCard } from "../components/jobs/JobCard";
 import { PasteJobForm } from "../components/jobs/PasteJobForm";
@@ -26,6 +26,8 @@ export function Jobs() {
   const [showForm, setShowForm] = useState(false);
   const [reload, setReload] = useState(0);
 
+  const [counts, setCounts] = useState<JobCounts | null>(null);
+
   useEffect(() => {
     if (!companyId) {
       setCompany(null);
@@ -33,6 +35,12 @@ export function Jobs() {
     }
     apiFetch<Company>(`/companies/${companyId}`).then(setCompany).catch(() => setCompany(null));
   }, [companyId]);
+
+  // Counts are kept apart: jobs whose posting named a city, and jobs placed in
+  // a city from the company record alone. The two are never added together.
+  useEffect(() => {
+    apiFetch<JobCounts>("/jobs/counts").then(setCounts).catch(() => setCounts(null));
+  }, [reload]);
 
   function query(offset: number): string {
     const search = new URLSearchParams({ limit: String(PAGE), offset: String(offset) });
@@ -165,6 +173,20 @@ export function Jobs() {
           </label>
         </div>
       </form>
+
+      {city && counts && counts.cities[city] && (
+        <p className="text-sm text-slate-600">
+          {counts.cities[city].confirmed} open{" "}
+          {city === "remote_india" ? "remote (India)" : city === "pune" ? "Pune" : "Bengaluru"} jobs state their
+          location.{" "}
+          {counts.cities[city].company_only > 0 && (
+            <span className="text-amber-700">
+              {counts.cities[city].company_only} more are at companies here but their posting did not mention a
+              location; they are shown below and are not counted as confirmed.
+            </span>
+          )}
+        </p>
+      )}
 
       {error && <p role="alert" className="text-sm text-red-600">Could not load jobs: {error}</p>}
 

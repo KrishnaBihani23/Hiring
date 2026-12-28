@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from app.matching.engine import SCORE_MEANING
 
@@ -13,6 +13,16 @@ class MatchReason(BaseModel):
     score: float | None = None
     detail: str
     evidence: list[dict] = []
+
+    @field_validator("evidence", mode="before")
+    @classmethod
+    def accept_older_rows(cls, value):
+        """Rows saved by an earlier version of the scoring kept evidence as
+        plain strings. They are read as `{"name": ...}` rather than failing the
+        whole request, so one old row cannot take the page down."""
+        if not isinstance(value, list):
+            return []
+        return [item if isinstance(item, dict) else {"name": str(item)} for item in value]
 
 
 class MatchingSkill(BaseModel):

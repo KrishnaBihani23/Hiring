@@ -9,6 +9,25 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 logger = logging.getLogger("app.errors")
 
 
+def _cors_headers(request: Request) -> dict[str, str]:
+    """Cross-origin headers for an error response.
+
+    Starlette handles an unhandled exception outside the CORS middleware, so
+    without this a 500 reaches the browser with no cross-origin headers and is
+    reported as a CORS failure - hiding the real error from the page.
+    """
+    from app.core.config import get_settings
+
+    origin = request.headers.get("origin")
+    if not origin:
+        return {}
+    allowed = get_settings().cors_origins_list
+    if origin not in allowed and "*" not in allowed:
+        return {}
+    return {"Access-Control-Allow-Origin": origin, "Access-Control-Allow-Credentials": "true",
+            "Vary": "Origin"}
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(StarletteHTTPException)
     async def http_exception_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:
@@ -45,4 +64,5 @@ def register_exception_handlers(app: FastAPI) -> None:
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             content={"error": {"message": "Internal server error", "request_id": request_id}},
+            headers=_cors_headers(request),
         )

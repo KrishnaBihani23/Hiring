@@ -665,3 +665,37 @@ def test_a_misread_year_range_is_dropped_rather_than_stored():
                                 max_input_chars=6000, max_output_tokens=500)
     assert out["min_years"] is None and out["max_years"] is None
     assert out["experience_source_text"] is None
+
+
+def test_a_stated_minimum_is_a_floor_not_the_level(settings):
+    """A posting titled "Senior" that asks for "2+ years" is still a senior
+    role: the title's level is what the gap is measured against."""
+    posting = job("no_description", title="Senior Machine Learning Engineer")
+    requirements = {"required_skills": [{"name": "Python", "source_text": "Must have Python"}],
+                    "preferred_skills": [], "min_years": 2.0, "max_years": None,
+                    "experience_source_text": "2+ years of experience", "education": []}
+
+    analyst = score_job(posting, requirements, profile_of("data_analyst"), NEUTRAL, settings)
+    experience = part(analyst, "experience")
+    assert experience.score == 0.0, "two years is not a senior role"
+    assert analyst.capped_by_experience
+    # The posting's own words are still what is shown, with the title named.
+    assert "2+ years" in (experience.evidence[0]["source_text"] or "")
+    assert "Senior" in (experience.evidence[0]["source_text"] or "")
+
+    # Without the senior title the same posting simply fits.
+    plain = score_job(job("no_description", title="Machine Learning Engineer"), requirements,
+                      profile_of("data_analyst"), NEUTRAL, settings)
+    assert part(plain, "experience").score == 1.0 and not plain.capped_by_experience
+
+
+def test_an_explicit_fresher_label_outranks_a_title(settings):
+    """A posting that says it is for freshers is taken at its word, whatever
+    its title suggests."""
+    posting = job("no_description", title="Senior Developer", experience_level="fresher",
+                  experience_evidence="Freshers welcome")
+    requirements = {"required_skills": [], "preferred_skills": [], "min_years": None,
+                    "max_years": None, "experience_source_text": None, "education": []}
+    result = score_job(posting, requirements, profile_of("python_ai_fresher"), NEUTRAL, settings)
+    assert part(result, "experience").score == 1.0
+    assert not result.capped_by_experience

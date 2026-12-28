@@ -317,10 +317,25 @@ def _experience_part(job: dict, requirements: dict, profile: Profile,
         return (Part("experience", None, "Your profile does not say how much experience you have."),
                 NOT_MENTIONED, False)
 
-    # A posting with no years can still name its level in its own title. That
-    # is weaker evidence than a stated count, so it only holds the score down
-    # when the gap is wider.
+    # A stated minimum is a floor, not the level: a posting titled "Senior"
+    # that asks for "2+ years" is still a senior role. So when the title names
+    # a level above the stated minimum, the title's level is what is compared,
+    # with the posting's own words still shown as the evidence. An explicit
+    # fresher or internship label is left alone - that is the clearest signal
+    # a posting can give.
     named = level_from_title(job.get("title") or "")
+    if named and low is not None and level not in ("fresher", "internship"):
+        implied, word = named
+        if implied > low:
+            quote = (f'{quote} (the title says "{word}")' if quote
+                     else f'The title says "{word}".')
+            low = implied
+            high = None if (high is not None and high < implied) else high
+            evidence = [{"source_text": quote}]
+
+    # A posting with no years at all can still name its level in its own title.
+    # That is weaker evidence than a stated count, so on its own it only holds
+    # the score down when the gap is wider.
     if low is None and high is None and not level and named:
         implied, word = named
         gap = implied - profile.years

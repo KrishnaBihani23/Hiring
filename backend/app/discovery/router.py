@@ -12,6 +12,7 @@ from app.core.config import get_settings
 from app.core.db import first_or_none
 from app.core.security import get_current_user_id
 from app.core.supabase_client import get_service_client
+from app.discovery import service
 from app.discovery.queries import AREAS, CITY, INDUSTRIES, SEARCH_INDUSTRIES, SIZE_GROUPS, SIZES
 from app.discovery.worker import RETRYABLE_ERRORS
 
@@ -92,26 +93,21 @@ def list_runs(user_id: str = Depends(get_current_user_id)) -> list[dict]:
 @router.post("/runs", response_model=DiscoveryRun, status_code=status.HTTP_201_CREATED)
 def start_run(payload: DiscoveryRequest, user_id: str = Depends(get_current_user_id)) -> dict:
     settings = get_settings()
-    if not settings.search_configured:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=RUN_MESSAGES["search_not_configured"])
-    unknown = [a for a in payload.areas if a not in AREAS] + [i for i in payload.industries if i not in SEARCH_INDUSTRIES]
-    if unknown:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Unknown area or industry.")
     client = get_service_client()
-    active = client.table("discovery_runs").select("id", count="exact").eq("user_id", user_id) \
-        .in_("status", ["queued", "running"]).execute()
-    if active.count:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A search you started is still running.")
-    today = client.table("discovery_runs").select("id", count="exact").eq("user_id", user_id) \
-        .gte("created_at", _today_start()).execute()
-    if (today.count or 0) >= settings.discovery_user_runs_per_day:
-        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                            detail=f"You can start {settings.discovery_user_runs_per_day} company searches a day. Try again tomorrow.")
-    row = client.table("discovery_runs").insert({
-        "user_id": user_id, "city": CITY, "areas": payload.areas, "industries": payload.industries,
-        "sizes": payload.sizes,
-    }).execute().data[0]
-    return row
+    # The limits live in the service, so chat and this page behave the same.
+    try:
+        return service.queue_run(client, settings, user_id=user_id, areas=payload.areas,
+                                 industries=payload.industries, sizes=payload.sizes)
+    except service.RunRefused as refused:
+        code = {
+            "search_not_configured": status.HTTP_503_SERVICE_UNAVAILABLE,
+            "unknown_filter": status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "already_running": status.HTTP_409_CONFLICT,
+            "daily_limit": status.HTTP_429_TOO_MANY_REQUESTS,
+        }[refused.code]
+        message = (RUN_MESSAGES["search_not_configured"]
+                   if refused.code == "search_not_configured" else refused.message)
+        raise HTTPException(status_code=code, detail=message)
 
 
 @router.post("/runs/{run_id}/retry", response_model=DiscoveryRun)

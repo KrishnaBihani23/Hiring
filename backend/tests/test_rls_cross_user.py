@@ -713,7 +713,7 @@ def test_same_user_links_still_work(two_users, shared_job):
     app_resp = _rest_post(token, "applications", {"user_id": a, "job_id": job["id"], "document_id": doc.json()[0]["id"]})
     assert app_resp.status_code == 201, app_resp.text
     event = _rest_post(token, "application_events",
-                       {"user_id": a, "application_id": app_resp.json()[0]["id"], "event_type": "note"})
+                       {"user_id": a, "application_id": app_resp.json()[0]["id"], "event_type": "note_added"})
     assert event.status_code == 201, event.text
     _service_delete("applications", app_resp.json()[0]["id"])
     _service_delete("generated_documents", doc.json()[0]["id"])

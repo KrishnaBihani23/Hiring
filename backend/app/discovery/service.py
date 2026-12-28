@@ -301,3 +301,48 @@ def recheck_company(client, settings: Settings, company: dict, fetcher: Fetcher,
                     on_saved: CompanySavedHook | None = None) -> dict:
     stats = RunStats()
     return check_company(client, settings, company["domain"], fetcher, llm, stats, existing=company, on_saved=on_saved)
+
+# --------------------------------------------------- queueing a run
+class RunRefused(RuntimeError):
+    """A run cannot be queued. `code` says why, and the message is safe to show."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def queue_run(client, settings: Settings, *, user_id: str, areas: list[str],
+              industries: list[str], sizes: list[str]) -> dict:
+    """Puts one discovery run on the queue for this user.
+
+    The limits live here, not in the router, so the Companies page and the chat
+    assistant queue a run the same way and under the same rules.
+    """
+    from app.discovery.queries import AREAS, CITY, SEARCH_INDUSTRIES, SIZES
+
+    if not settings.search_configured:
+        raise RunRefused("search_not_configured",
+                         "Company search is not set up, so nothing was started.")
+    unknown = ([a for a in areas if a not in AREAS]
+               + [i for i in industries if i not in SEARCH_INDUSTRIES]
+               + [s for s in sizes if s not in SIZES])
+    if unknown:
+        raise RunRefused("unknown_filter", f"Not a known area or industry: {', '.join(unknown[:3])}.")
+
+    active = client.table("discovery_runs").select("id", count="exact").eq("user_id", user_id) \
+        .in_("status", ["queued", "running"]).execute()
+    if active.count:
+        raise RunRefused("already_running", "A search you started is still running.")
+    # The same day boundary the rest of the app counts by: UTC midnight, which
+    # is what service_usage and the other daily limits use.
+    start_of_day = _now().replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+    today = client.table("discovery_runs").select("id", count="exact").eq("user_id", user_id) \
+        .gte("created_at", start_of_day).execute()
+    if (today.count or 0) >= settings.discovery_user_runs_per_day:
+        raise RunRefused("daily_limit",
+                         f"You can start {settings.discovery_user_runs_per_day} company searches a "
+                         "day. Try again tomorrow.")
+    return client.table("discovery_runs").insert({
+        "user_id": user_id, "city": CITY, "areas": areas, "industries": industries, "sizes": sizes,
+    }).execute().data[0]

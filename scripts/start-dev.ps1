@@ -42,17 +42,23 @@ if ($LASTEXITCODE -ne 0) {
 Write-Host '    Docker is running.'
 
 # 2. Local Supabase
+# The CLI writes its progress to stderr, which PowerShell would otherwise turn
+# into a terminating error here, so only the exit code is trusted.
 Write-Step 'Checking local Supabase'
+$ErrorActionPreference = 'Continue'
 & npx --yes $Supabase status *> $null
 if ($LASTEXITCODE -ne 0) {
     Write-Host '    Not running. Starting it (the first start can take a few minutes)...'
-    & npx --yes $Supabase start
+    & npx --yes $Supabase start 2>&1 |
+        Where-Object { $_ -notmatch '"(ANON_KEY|SERVICE_ROLE_KEY|JWT_SECRET|PUBLISHABLE_KEY|SECRET_KEY|S3_PROTOCOL)' } |
+        ForEach-Object { Write-Host "    $_" }
     if ($LASTEXITCODE -ne 0) {
         Stop-WithError "'npx $Supabase start' failed. Read the message above."
     }
 } else {
     Write-Host '    Local Supabase is already running.'
 }
+$ErrorActionPreference = 'Stop'
 
 # 3. Ports
 Write-Step 'Checking ports'

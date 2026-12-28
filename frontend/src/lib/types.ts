@@ -428,3 +428,52 @@ export interface MatchRunSummary {
   weights: Record<string, number>;
   score_meaning: string;
 }
+
+/** One message in a chat. `cards` are rows from the database, rendered as
+ *  cards: a job, company, score, link or count is never taken from the
+ *  assistant's text. */
+export interface ChatMessage {
+  id: string;
+  chat_id: string;
+  user_id: string;
+  role: "user" | "assistant" | "tool" | "system";
+  content: string;
+  cards: Record<string, unknown>[];
+  tool_name: string | null;
+  tool_args: Record<string, unknown> | null;
+  created_at: string | null;
+}
+
+/** Something the assistant proposed. It runs only when the user confirms. */
+export interface PendingAction {
+  id: string;
+  chat_id: string;
+  tool_name: string;
+  arguments: Record<string, unknown>;
+  summary: string;
+  status: string;
+  created_at: string | null;
+}
+
+export interface Chat {
+  id: string;
+  user_id: string;
+  title: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface ChatWithMessages extends Chat {
+  messages: ChatMessage[];
+  pending: PendingAction | null;
+}
+
+export interface TurnResponse {
+  chat_id: string;
+  messages: ChatMessage[];
+  pending: PendingAction | null;
+  reply: string;
+  stopped: string | null;
+  input_tokens: number;
+  output_tokens: number;
+}

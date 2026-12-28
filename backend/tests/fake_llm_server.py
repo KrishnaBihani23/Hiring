@@ -12,7 +12,7 @@ import argparse
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from tests.fake_llm import answer_for
+from tests.fake_llm import answer_for, chat_tool_call
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -27,6 +27,24 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+        if body.get("tools"):
+            # A tool-calling request from the chat assistant: pick a tool by
+            # keyword, exactly like a real model answering with tool_calls.
+            message = chat_tool_call(body["messages"])
+            response = {
+                "model": "fake-llm",
+                "choices": [{"message": message,
+                            "finish_reason": "tool_calls" if message.get("tool_calls") else "stop"}],
+                "usage": {"prompt_tokens": len(json.dumps(body)) // 4,
+                         "completion_tokens": len(json.dumps(message)) // 4},
+            }
+            data = json.dumps(response).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         user_message = next(m["content"] for m in body["messages"] if m["role"] == "user")
         content = answer_for(user_message)
         response = {

@@ -91,3 +91,61 @@ export async function apiFetchBlob(path: string): Promise<Blob> {
   }
   return await response.blob();
 }
+
+/** Reads a newline-delimited JSON stream from the backend.
+ *
+ * Used by chat so progress appears as it happens. `signal` is the stop button:
+ * aborting ends the request, and whatever the server already saved stays saved.
+ */
+export async function apiStream(
+  path: string,
+  body: unknown,
+  onEvent: (event: Record<string, unknown>) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+
+  const headers = new Headers({ "Content-Type": "application/json" });
+  if (session?.access_token) headers.set("Authorization", `Bearer ${session.access_token}`);
+
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      method: "POST", headers, body: JSON.stringify(body), signal,
+    });
+  } catch (err) {
+    if ((err as Error).name === "AbortError") throw err;
+    throw new ApiError(0, "Could not reach the server. Check your connection and try again.", null);
+  }
+  if (!response.ok || !response.body) {
+    let parsed: unknown = null;
+    try {
+      parsed = await response.json();
+    } catch {
+      parsed = null;
+    }
+    const { message, detail } = messageFrom(parsed, response.status);
+    throw new ApiError(response.status, message, detail);
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split("\n");
+    buffer = lines.pop() ?? "";
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      try {
+        onEvent(JSON.parse(line) as Record<string, unknown>);
+      } catch {
+        // A partial line is harmless; the next read completes it.
+      }
+    }
+  }
+}

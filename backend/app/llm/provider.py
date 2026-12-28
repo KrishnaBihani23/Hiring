@@ -39,6 +39,8 @@ class LLMResult:
     model: str = ""
     attempts: int = 1
     meta: dict = field(default_factory=dict)
+    # Set only by complete_tools: what the model asked to run, and its words.
+    tool_calls: list[dict] = field(default_factory=list)
 
 
 class LLMProvider(Protocol):
@@ -48,6 +50,12 @@ class LLMProvider(Protocol):
         self, *, system: str, user: str, schema_name: str, schema: dict, max_output_tokens: int
     ) -> LLMResult:
         """Returns the parsed JSON object the model produced. Raises LLMError."""
+        ...
+
+    def complete_tools(
+        self, *, system: str, messages: list[dict], tools: list[dict], max_output_tokens: int
+    ) -> LLMResult:
+        """Returns the model's words and any tool it asked to run."""
         ...
 
 
@@ -98,10 +106,31 @@ class OpenAICompatibleProvider:
                 pass
         return min(2 ** attempt, 8) + random.uniform(0, 0.25)
 
+    def complete_tools(
+        self, *, system: str, messages: list[dict], tools: list[dict], max_output_tokens: int
+    ) -> LLMResult:
+        """One turn of a tool-calling conversation.
+
+        The same retries, timeouts and error codes as complete_json; only the
+        request body and the reading of the answer differ.
+        """
+        payload = {
+            "model": self.model,
+            "messages": [{"role": "system", "content": system}, *messages],
+            "tools": tools,
+            "tool_choice": "auto",
+            "temperature": 0,
+            "max_tokens": max_output_tokens,
+        }
+        return self._send(payload, parse=self._parse_tools)
+
     def complete_json(
         self, *, system: str, user: str, schema_name: str, schema: dict, max_output_tokens: int
     ) -> LLMResult:
         payload = self._payload(system, user, schema_name, schema, max_output_tokens)
+        return self._send(payload, parse=self._parse)
+
+    def _send(self, payload: dict, *, parse) -> LLMResult:
         headers = {"Authorization": f"Bearer {self._api_key}", "Content-Type": "application/json"}
         timeout = httpx.Timeout(self.timeout_seconds, connect=min(10.0, self.timeout_seconds))
 
@@ -134,9 +163,34 @@ class OpenAICompatibleProvider:
                     logger.warning("llm_request_rejected", extra={"status_code": response.status_code})
                     raise LLMError("ai_request_rejected", "The AI service rejected the request.")
 
-                return self._parse(response, attempt + 1)
+                return parse(response, attempt + 1)
 
         raise last_error
+
+    def _parse_tools(self, response: httpx.Response, attempts: int) -> LLMResult:
+        """Reads the model's words and the tool it asked for.
+
+        A malformed answer is not an error here: it comes back with no tool
+        calls, and the caller simply replies with the text.
+        """
+        try:
+            body = response.json()
+            choice = body["choices"][0]
+            message = choice.get("message") or {}
+        except (ValueError, KeyError, IndexError):
+            raise LLMError("ai_invalid_output", "The AI service sent something unreadable.")
+        calls = []
+        for call in message.get("tool_calls") or []:
+            function = (call or {}).get("function") or {}
+            name = function.get("name")
+            if isinstance(name, str) and name:
+                calls.append({"name": name, "arguments": function.get("arguments") or "{}"})
+        usage = body.get("usage") or {}
+        return LLMResult(
+            content={}, tool_calls=calls, model=body.get("model") or self.model, attempts=attempts,
+            input_tokens=int(usage.get("prompt_tokens") or 0),
+            output_tokens=int(usage.get("completion_tokens") or 0),
+            meta={"content": message.get("content") or ""})
 
     def _parse(self, response: httpx.Response, attempts: int) -> LLMResult:
         try:

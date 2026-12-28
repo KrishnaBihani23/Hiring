@@ -125,6 +125,13 @@ class Settings(BaseSettings):
     documents_llm_max_input_chars: int = 9000
     documents_llm_max_output_tokens: int = 2500
     documents_per_user_per_day: int = 20
+    # Chat. It spends the user AI budget, so it has its own message limit and a
+    # hard cap on how many tool steps one question may take.
+    chat_max_steps: int = 4
+    chat_max_input_chars: int = 6000
+    chat_max_output_tokens: int = 700
+    chat_messages_per_user_per_day: int = 60
+    chat_max_message_chars: int = 1000
     matching_queue_batch: int = 3
     matching_stale_after_seconds: int = 900
     matching_max_attempts: int = 3

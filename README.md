@@ -657,6 +657,51 @@ The page has a list view and a board view with search and status filters, and
 both work on a narrow screen. The Dashboard shows the counts, interviews in
 the next week and follow-ups due, with overdue ones first.
 
+## Chat assistant
+
+`POST /chat/messages` (or `/chat/messages/stream` for progress as it happens)
+runs one controlled assistant over a fixed set of tools, with a hard step
+limit. The provider's tool calling was checked first and is supported, so
+tools are used rather than structured output.
+
+Every tool is a thin wrapper over the **same service a page uses** - matching,
+discovery, documents, applications, preferences - so a change made in chat
+shows on the pages and the other way round. Even the LinkedIn links come from
+the helper the Jobs page uses: the tool returns the parameters and the card
+builds the link.
+
+### What it can do
+
+| Tool | Asks first? |
+| --- | --- |
+| search jobs, show matches, explain a score, find companies with their official contacts, LinkedIn links, show applications, show preferences | no - reading is free |
+| start company discovery, prepare a resume or cover letter, add or move an application, change job preferences | **yes** |
+
+A tool that changes something or spends AI money is **never run when the model
+asks for it**. It is written to `chat_actions` with a plain description of what
+will happen, and runs only when the user presses the button. The row is
+claimed before it runs, so pressing twice does it once, and another user
+cannot confirm it.
+
+### What it cannot do
+
+* **Invent anything.** Jobs, companies, addresses, links, scores and counts are
+  rendered as cards from the rows a tool returned. The model's words sit above
+  them. When a tool finds nothing, the answer says so.
+* **Act as someone else.** No tool takes a user id; it comes from the token.
+* **Be steered by a posting.** Job, company and resume text reaches the model
+  only inside a tool result, labelled as one. A tool runs only when the model
+  asks for it in the tool-call field, which text cannot reach - so an
+  instruction hidden in a posting changes nothing.
+* **Run away.** One tool per step, at most `CHAT_MAX_STEPS` steps, and the
+  conversation sent to the model is bounded.
+
+Chats are private by RLS, deletable one at a time or all at once, and nothing
+of their content is logged. Email, phone and address are never sent to the
+model. Chat spends the **user** AI budget and has its own daily message limit;
+when either runs out, or the model times out or cannot be reached, the answer
+says so plainly and the rest of the app keeps working.
+
 ## Testing
 
 Tests run against a **separate, throwaway Supabase stack** (project

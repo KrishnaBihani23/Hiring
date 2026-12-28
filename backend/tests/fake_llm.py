@@ -180,3 +180,38 @@ def quote_extractor(user_message: str) -> dict:
     if (src := line_with("Winner, Sample Hackathon")):
         result["achievements"].append(item("achievement", src, title="Sample Hackathon 2023", result="Winner", date="2023"))
     return result
+
+
+# ------------------------------------------------------ the chat assistant
+def chat_tool_call(messages: list[dict]) -> dict:
+    """Behaves like a careful model choosing a tool for the chat assistant.
+
+    Only for e2e (browser) tests: it reads the last thing the person wrote and
+    picks one of the real tools by simple keywords, exactly as a model would be
+    expected to, with no network call. Returns an OpenAI-style assistant
+    message: either `tool_calls`, or a plain `content` reply.
+    """
+    import json
+    import re as _re
+
+    last_user = next((m.get("content") or "" for m in reversed(messages) if m.get("role") == "user"), "")
+    lowered = last_user.casefold()
+
+    uuid_match = _re.search(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", last_user, _re.I)
+    if uuid_match and any(w in lowered for w in ("applied", "mark", "track")):
+        return {"role": "assistant", "content": "", "tool_calls": [{
+            "id": "call_1", "type": "function",
+            "function": {"name": "update_application",
+                        "arguments": json.dumps({"job_id": uuid_match.group(0), "status": "applied"})},
+        }]}
+    if any(w in lowered for w in ("find", "search", "dikhao", "dhundo", "dhoondo")):
+        query = _re.sub(r"\b(find|search|jobs?|dikhao|dhundo|dhoondo|me|please)\b", " ", lowered)
+        query = _re.sub(r"\s+", " ", query).strip()[:60]
+        args = {"query": query}
+        if "pune" in lowered:
+            args["city"] = "pune"
+        return {"role": "assistant", "content": "", "tool_calls": [{
+            "id": "call_1", "type": "function",
+            "function": {"name": "search_jobs", "arguments": json.dumps(args)},
+        }]}
+    return {"role": "assistant", "content": "I can help you search jobs, see your matches, or check your applications."}

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { apiFetch } from "../../lib/api";
 import { formatDate } from "../../lib/format";
 import { linkedInRecruiterSearchUrl } from "../../lib/linkedin";
 import type { Job } from "../../lib/types";
@@ -22,6 +23,29 @@ export function JobCard({ job, onToggleSave, onDelete }: JobCardProps) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const link = job.apply_url || job.job_url;
+  const [askedApply, setAskedApply] = useState(false);
+  const [tracked, setTracked] = useState<string | null>(null);
+
+  async function track(status: "applied" | "saved") {
+    try {
+      const existing = await apiFetch<{ id: string } | null>(`/applications/for-job/${job.id}`);
+      if (existing) {
+        await apiFetch(`/applications/${existing.id}`, {
+          method: "PATCH", body: JSON.stringify({ status }),
+        });
+        setTracked(status === "applied" ? "Marked as applied." : "Kept in your tracker.");
+      } else {
+        await apiFetch("/applications", {
+          method: "POST", body: JSON.stringify({ job_id: job.id, status }),
+        });
+        setTracked(status === "applied" ? "Added as applied." : "Added to your tracker.");
+      }
+    } catch (err) {
+      setTracked((err as Error).message);
+    } finally {
+      setAskedApply(false);
+    }
+  }
 
   async function run(action: () => Promise<void>) {
     setBusy(true);
@@ -89,6 +113,22 @@ export function JobCard({ job, onToggleSave, onDelete }: JobCardProps) {
         {job.is_mine ? <>Added {formatDate(job.first_seen_at)}</> : <>Last checked {formatDate(job.last_checked_at)}</>}
       </p>
 
+      {askedApply && (
+        <div className="mt-2 flex flex-wrap items-center gap-2 rounded border border-blue-200 bg-blue-50 p-2 text-sm"
+             data-testid="did-you-apply">
+          <span className="text-slate-800">Did you apply?</span>
+          <button type="button" className="rounded bg-blue-700 px-2 py-1 text-xs font-medium text-white"
+                  onClick={() => void track("applied")}>
+            Yes, mark as applied
+          </button>
+          <button type="button" className="text-xs text-slate-600 hover:underline"
+                  onClick={() => setAskedApply(false)}>
+            Not yet
+          </button>
+        </div>
+      )}
+      {tracked && <p className="mt-2 text-xs text-emerald-700">{tracked}</p>}
+
       {open && (
         <div className="space-y-2">
           {job.experience_evidence && (
@@ -111,13 +151,24 @@ export function JobCard({ job, onToggleSave, onDelete }: JobCardProps) {
           {open ? "Hide details" : "Details"}
         </button>
         {link && (
-          <a href={link} target="_blank" rel="noreferrer noopener" className="font-medium text-blue-700 hover:underline">
+          <a
+            href={link}
+            target="_blank"
+            rel="noreferrer noopener"
+            className="font-medium text-blue-700 hover:underline"
+            /* Opening the posting never changes the tracker. It only asks. */
+            onClick={() => setAskedApply(true)}
+          >
             {job.is_mine ? "Open your link" : "Apply on the original site"}
           </a>
         )}
         <a href={`/documents?job=${job.id}`} className="text-blue-700 hover:underline">
           Tailor documents
         </a>
+        <button type="button" className="text-slate-700 hover:underline"
+                onClick={() => void track("saved")}>
+          Track
+        </button>
         <button type="button" disabled={busy} onClick={() => void run(() => onToggleSave(job))}
           aria-pressed={job.is_saved} className="text-slate-700 hover:underline disabled:opacity-50">
           {job.is_saved ? "Saved ✓" : "Save"}

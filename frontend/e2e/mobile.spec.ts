@@ -77,10 +77,22 @@ test.beforeAll(async () => {
     description: "We welcome freshers from the 2026 batch.", locations: [], is_remote: false,
     last_checked_at: now, first_seen_at: now, posted_at: now,
   });
+  // A tracked application with a long title and company, for the tracker's
+  // list and board views.
+  await rest("POST", "applications", {
+    user_id: userId, source: "manual", status: "interview",
+    job_title: `Senior Graduate Engineer Trainee - Embedded Systems and Firmware Development Programme ${stamp}`,
+    company_name: `Brightloop Industrial Automation and Analytics Private Limited ${stamp}`,
+    job_snapshot: { entered_by_user: true },
+    interview_at: new Date(Date.now() + 2 * 86400000).toISOString(),
+  });
 });
 
 test.afterAll(async () => {
-  if (userId) await rest("DELETE", `profile_items?user_id=eq.${userId}`);
+  if (userId) {
+    await rest("DELETE", `profile_items?user_id=eq.${userId}`);
+    await rest("DELETE", `applications?user_id=eq.${userId}`);
+  }
   if (boardId) {
     await rest("DELETE", `jobs?board_id=eq.${boardId}`);
     await rest("DELETE", `job_boards?id=eq.${boardId}`);
@@ -89,12 +101,21 @@ test.afterAll(async () => {
   if (userId) await fetch(`${local.apiUrl}/auth/v1/admin/users/${userId}`, { method: "DELETE", headers });
 });
 
-/** Elements that stick out past the right edge of the screen. */
-async function overflowing(page: import("@playwright/test").Page) {
-  return page.evaluate(() => {
+/** Elements that stick out past the right edge of the screen.
+ *
+ * `ignoreInside` names a container that is allowed to hold its own
+ * horizontally-scrolling content (the Applications board view, say): a
+ * child of THAT container sticking out past the viewport is the point of it
+ * scrolling, not a bug. The container's own box must still fit, and
+ * everything outside it must still fit too.
+ */
+async function overflowing(page: import("@playwright/test").Page, ignoreInside?: string) {
+  return page.evaluate((scrollableSelector) => {
     const width = document.documentElement.clientWidth;
+    const scrollable = scrollableSelector ? document.querySelector(scrollableSelector) : null;
     const bad: string[] = [];
     for (const el of Array.from(document.body.querySelectorAll("*"))) {
+      if (scrollable && scrollable !== el && scrollable.contains(el)) continue;
       const box = el.getBoundingClientRect();
       if (box.width === 0 || box.height === 0) continue;
       if (box.right > width + 1 || box.left < -1) {
@@ -108,11 +129,11 @@ async function overflowing(page: import("@playwright/test").Page) {
       clientWidth: width,
       elements: bad.slice(0, 8),
     };
-  });
+  }, ignoreInside);
 }
 
 for (const [name, path] of [["Companies", "/companies"], ["Jobs", "/jobs"], ["Profile", "/profile"],
-                            ["Matches", "/matches"]] as const) {
+                            ["Matches", "/matches"], ["Applications", "/applications"]] as const) {
   test(`${name} page fits a 375px screen`, async ({ page }) => {
     await page.goto(path);
     if (await page.getByLabel("Email").isVisible().catch(() => false)) {
@@ -148,6 +169,11 @@ for (const [name, path] of [["Companies", "/companies"], ["Jobs", "/jobs"], ["Pr
       await expect(page.getByRole("heading", { name: "Your profile details" })).toBeVisible();
       await expect(page.getByText("Campus Placement Portal")).toBeVisible();
     }
+    if (path === "/applications") {
+      await expect(page.getByTestId("application-list")).toBeVisible();
+      const card = page.getByTestId("application-card").filter({ hasText: "Senior Graduate Engineer Trainee" });
+      await expect(card.first()).toBeVisible();
+    }
     if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/${name}.png`, fullPage: true });
 
     const result = await overflowing(page);
@@ -155,3 +181,24 @@ for (const [name, path] of [["Companies", "/companies"], ["Jobs", "/jobs"], ["Pr
     expect(result.scrollWidth).toBeLessThanOrEqual(result.clientWidth + 1);
   });
 }
+
+test("Applications board view fits a 375px screen (scrolls its own columns, not the page)", async ({ page }) => {
+  await page.goto("/applications");
+  await page.getByLabel("Email").fill(email);
+  await page.getByLabel("Password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("heading", { name: "Applications", level: 1 })).toBeVisible();
+
+  await page.getByLabel("View").selectOption("board");
+  const board = page.getByTestId("application-board");
+  await expect(board).toBeVisible();
+  await expect(board.getByTestId("application-card").filter({ hasText: "Senior Graduate Engineer Trainee" }))
+    .toBeVisible();
+
+  // The board's own columns scroll sideways inside it - that is the whole
+  // point of them, so a column sticking out past the viewport is expected
+  // and is excluded here. Everything else on the page, including the board's
+  // own wrapper box, must still fit the screen without it.
+  const result = await overflowing(page, '[data-testid="application-board"]');
+  expect(result.elements, `elements wider than the screen:\n${result.elements.join("\n")}`).toEqual([]);
+});

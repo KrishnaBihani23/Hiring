@@ -629,6 +629,34 @@ from the app, and there is no bulk option.
 Documents spend the **user** AI budget. When it is gone the request is refused
 with a message saying so, and the profile is left untouched.
 
+## Application tracker
+
+Ten statuses: saved, preparing, ready to apply, applied, assessment,
+interview, offer, selected, rejected, withdrawn. An application can be added
+from a job, from a company, or typed in by hand (a hand-written one needs at
+least a role title). **One application per job**: a second attempt is refused.
+
+When an application is added, the job **as it reads at that moment** is copied
+onto the row, so the record still makes sense after the posting closes,
+changes or is deleted. The exact resume and cover letter version used can be
+linked, and only this user's own documents can be linked.
+
+Notes, applied date, deadline, interview time and the next follow-up date are
+all kept. **Dates are handled in Indian time**: an interview at 19:00 UTC is
+00:30 the next day in India, and "due today" means today where the user is.
+
+Every status change is written to `application_events` by a database trigger,
+so it is recorded whoever makes the change. The user can read that history but
+has no policy to change or delete it; it goes when the application or the
+account goes.
+
+**Opening an apply link never marks a job as applied.** It asks: "Did you
+apply?", with a button for yes and one for not yet.
+
+The page has a list view and a board view with search and status filters, and
+both work on a narrow screen. The Dashboard shows the counts, interviews in
+the next week and follow-ups due, with overdue ones first.
+
 ## Testing
 
 Tests run against a **separate, throwaway Supabase stack** (project

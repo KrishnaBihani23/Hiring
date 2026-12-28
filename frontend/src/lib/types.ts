@@ -263,12 +263,62 @@ export interface GeneratedDocument {
   updated_at: string | null;
 }
 
+export const APPLICATION_STATUSES = [
+  "saved", "preparing", "ready_to_apply", "applied", "assessment", "interview",
+  "offer", "selected", "rejected", "withdrawn",
+] as const;
+
+export type ApplicationStatus = (typeof APPLICATION_STATUSES)[number];
+
+/** One entry of an application's history. Read only: the backend writes it. */
+export interface ApplicationEvent {
+  id: string;
+  application_id: string;
+  user_id: string;
+  event_type: string;
+  from_status: string | null;
+  to_status: string | null;
+  notes: string | null;
+  happened_at: string | null;
+  created_at: string | null;
+}
+
 export interface Application {
   id: string;
-  job_id: string;
-  status: string;
+  user_id: string;
+  job_id: string | null;
+  company_id: string | null;
+  status: ApplicationStatus;
+  source: string;
+  job_title: string | null;
+  company_name: string | null;
+  job_url: string | null;
+  /** The job as it read when this was added, so the record survives the posting. */
+  job_snapshot: Record<string, unknown>;
   notes: string | null;
+  applied_on: string | null;
+  deadline_on: string | null;
+  interview_at: string | null;
+  follow_up_on: string | null;
+  resume_document_id: string | null;
+  cover_letter_document_id: string | null;
+  archived: boolean;
   created_at: string | null;
+  updated_at: string | null;
+  events: ApplicationEvent[];
+}
+
+export interface ApplicationSummary {
+  total: number;
+  active: number;
+  closed: number;
+  by_status: Record<string, number>;
+  interviews: Application[];
+  follow_ups: Application[];
+  overdue: Application[];
+  /** Today's date in India, so "due" means due where the user is. */
+  today_ist: string;
+  statuses: { value: string; label: string }[];
 }
 
 /** Open-job counts per city, kept apart by whether the posting named a

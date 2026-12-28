@@ -7,3 +7,14 @@ body,
 #root {
   height: 100%;
 }
+
+/* A page may contain its own horizontally-scrolling region (the
+   Applications board view, for one). A real finger-swipe never pans the
+   whole page sideways because of it - this is a defensive backstop against
+   that regardless, since a wide min-content child deep inside a flex row can
+   otherwise affect the root element's scrollable range. It never affects
+   vertical scrolling. */
+html,
+body {
+  overflow-x: hidden;
+}

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { apiFetch } from "../lib/api";
-import type { Application, Job, Recommendations } from "../lib/types";
+import type { Application, ApplicationSummary, Job, Recommendations } from "../lib/types";
 import { EmptyState } from "../components/EmptyState";
 import { MatchCard } from "../components/matching/MatchCard";
 
@@ -11,6 +11,7 @@ const RECOMMENDED_MIN_SCORE = 50;
 export function Dashboard() {
   const [jobs, setJobs] = useState<Job[] | null>(null);
   const [applications, setApplications] = useState<Application[] | null>(null);
+  const [tracker, setTracker] = useState<ApplicationSummary | null>(null);
   const [picks, setPicks] = useState<Recommendations | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -26,6 +27,12 @@ export function Dashboard() {
   // Recommended jobs come from the matching service, which keeps unrelated
   // kinds of work and senior roles out. A separate request, so a profile with
   // no matches yet does not hold up the page.
+  useEffect(() => {
+    apiFetch<ApplicationSummary>("/applications/summary")
+      .then(setTracker)
+      .catch(() => setTracker(null));
+  }, []);
+
   useEffect(() => {
     apiFetch<Recommendations>(
       `/matching/recommended?min_score=${RECOMMENDED_MIN_SCORE}&limit=${RECOMMENDED}`,
@@ -68,6 +75,67 @@ export function Dashboard() {
           </p>
         </div>
       </div>
+
+      {tracker && (tracker.total > 0 || tracker.interviews.length > 0) && (
+        <section className="space-y-3" aria-labelledby="tracker-heading">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 id="tracker-heading" className="text-lg font-semibold text-slate-900">
+              Your applications
+            </h2>
+            <Link className="text-sm text-blue-700 hover:underline" to="/applications">
+              Open the tracker
+            </Link>
+          </div>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            {[
+              ["Active", tracker.active],
+              ["Applied", tracker.by_status.applied ?? 0],
+              ["Interviews", tracker.by_status.interview ?? 0],
+              ["Offers", tracker.by_status.offer ?? 0],
+            ].map(([label, value]) => (
+              <div key={String(label)} className="rounded-lg border border-slate-200 bg-white p-4">
+                <p className="text-xs text-slate-500">{label}</p>
+                <p className="mt-1 text-2xl font-semibold text-slate-900">{value}</p>
+              </div>
+            ))}
+          </div>
+          {(tracker.interviews.length > 0 || tracker.follow_ups.length > 0 || tracker.overdue.length > 0) && (
+            <div className="grid gap-3 sm:grid-cols-2" data-testid="tracker-upcoming">
+              {tracker.interviews.length > 0 && (
+                <div className="rounded border border-violet-200 bg-violet-50 p-3 text-sm">
+                  <p className="font-medium text-violet-900">Interviews in the next week</p>
+                  <ul className="mt-1 space-y-0.5 text-violet-800">
+                    {tracker.interviews.map((a) => (
+                      <li key={a.id}>
+                        {a.job_title} at {a.company_name ?? "a company"} &mdash;{" "}
+                        {new Date(a.interview_at!).toLocaleString("en-IN", {
+                          timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short",
+                        })}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {(tracker.follow_ups.length > 0 || tracker.overdue.length > 0) && (
+                <div className="rounded border border-amber-200 bg-amber-50 p-3 text-sm">
+                  <p className="font-medium text-amber-900">Follow-ups due</p>
+                  <ul className="mt-1 space-y-0.5 text-amber-800">
+                    {tracker.overdue.map((a) => (
+                      <li key={a.id}>
+                        <strong>Overdue:</strong> {a.job_title} &mdash; was due {a.follow_up_on}
+                      </li>
+                    ))}
+                    {tracker.follow_ups.map((a) => (
+                      <li key={a.id}>{a.job_title} &mdash; due {a.follow_up_on}</li>
+                    ))}
+                  </ul>
+                  <p className="mt-1 text-xs text-amber-700">Dates are in Indian time.</p>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      )}
 
       <section className="space-y-3" aria-labelledby="recommended-heading">
         <div className="flex flex-wrap items-baseline justify-between gap-2">

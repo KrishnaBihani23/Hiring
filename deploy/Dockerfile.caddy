@@ -1,0 +1,22 @@
+## Builds the frontend's static files and serves them, plus reverse-proxies
+## /api and /auth/v1, from one Caddy container. Build context is the repo
+## root (see docker-compose.prod.yml), so this stage can reach both
+## deploy/ and frontend/.
+FROM node:20-alpine AS build
+WORKDIR /app
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
+COPY frontend/ ./
+# Baked in at build time, like any Vite env var - these are not secret, they
+# are the public values the browser itself will use.
+ARG VITE_SUPABASE_URL
+ARG VITE_SUPABASE_ANON_KEY
+ARG VITE_API_BASE_URL
+ENV VITE_SUPABASE_URL=$VITE_SUPABASE_URL \
+    VITE_SUPABASE_ANON_KEY=$VITE_SUPABASE_ANON_KEY \
+    VITE_API_BASE_URL=$VITE_API_BASE_URL
+RUN npm run build
+
+FROM caddy:2-alpine
+COPY --from=build /app/dist /srv
+COPY deploy/Caddyfile /etc/caddy/Caddyfile

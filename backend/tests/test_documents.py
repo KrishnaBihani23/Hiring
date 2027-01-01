@@ -84,6 +84,30 @@ def test_a_line_is_checked_against_its_own_source_item(line, ok):
     assert (problems == []) is ok, problems
 
 
+# ---------------------------- unproved level words and generic filler
+@pytest.mark.parametrize("line, ok", [
+    ("Built REST APIs with Python, cutting page load time by 30%", True),
+    ("Proficient in Python and REST APIs", False),            # "proficient" not in the source
+    ("Expert in building REST APIs", False),                  # "expert" not in the source
+    ("Strong experience building REST APIs with Python", False),
+    ("Built REST APIs with Python as a hardworking team player", False),  # generic filler
+    ("A fast learner who built REST APIs with Python", False),
+])
+def test_level_words_and_filler_are_rejected_unless_the_source_says_them(line, ok):
+    problems = verify.check_line(line, [ITEMS[0]], builder.profile_skill_names(usable()))
+    assert (problems == []) is ok, problems
+
+
+def test_a_level_word_is_accepted_when_the_source_item_itself_uses_it():
+    item = {"id": "e2", "category": "experience", "source": "user", "review_status": "confirmed",
+            "data": {"title": "Backend Intern", "organization": "Demo Fintech Pvt Ltd",
+                     "start_date": "May 2024", "end_date": "July 2024",
+                     "description": "Became proficient in Python while building REST APIs"}}
+    problems = verify.check_line("Proficient in Python, building REST APIs",
+                                  [item], builder.profile_skill_names(usable()))
+    assert problems == [], problems
+
+
 def test_a_rejected_line_falls_back_to_the_profiles_own_words():
     content = {"summary": [], "answers": [], "cover_letter": [],
                "lines": [{"item_id": "e1", "section": "experience",

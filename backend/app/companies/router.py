@@ -8,7 +8,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
-from app.core.db import first_or_none
+from app.core.db import fetch_all, first_or_none
 from app.core.security import get_current_user_id
 from app.core.supabase_client import get_service_client
 from app.companies.schemas import CompanyCard, CompanyContact
@@ -94,8 +94,9 @@ def list_companies(
 def filters(user_id: str = Depends(get_current_user_id)) -> dict:
     """Areas and industries that verified companies actually have."""
     client = get_service_client()
-    rows = client.table("companies").select("city,area,industry,company_type").eq("status", "verified") \
-        .limit(5000).execute().data or []
+    rows = fetch_all(lambda start, end:
+        client.table("companies").select("city,area,industry,company_type")
+        .eq("status", "verified").range(start, end))
     return {
         "cities": sorted({r["city"] for r in rows if r.get("city")}),
         "areas": sorted({r["area"] for r in rows if r.get("area")}),

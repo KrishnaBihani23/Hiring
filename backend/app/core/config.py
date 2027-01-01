@@ -18,6 +18,8 @@ class Settings(BaseSettings):
 
     environment: str = "development"
     log_level: str = "INFO"
+    # Per-IP, per-minute, in-process - see app/core/middleware.py.
+    rate_limit_per_minute: int = 120
 
     supabase_url: str = ""
     supabase_anon_key: str = ""

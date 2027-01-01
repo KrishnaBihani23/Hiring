@@ -8,9 +8,10 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
-from app.core.db import first_or_none
+from app.core.db import fetch_all, first_or_none
 from app.core.security import get_current_user_id
 from app.core.supabase_client import get_service_client
+from app.jobs import synonyms
 from app.jobs.classify import classify_experience, classify_location
 from app.jobs.schemas import Job, JobCreate
 
@@ -28,7 +29,8 @@ def _visible(query, user_id: str):
 
 
 def _saved_ids(client, user_id: str) -> set[str]:
-    rows = client.table("saved_jobs").select("job_id").eq("user_id", user_id).limit(5000).execute().data or []
+    rows = fetch_all(lambda start, end:
+        client.table("saved_jobs").select("job_id").eq("user_id", user_id).range(start, end))
     return {r["job_id"] for r in rows}
 
 
@@ -48,9 +50,9 @@ def _decorate(rows: list[dict], user_id: str, saved: set[str],
 
 
 def _my_matches(client, user_id: str) -> dict[str, dict]:
-    rows = client.table("job_matches").select("job_id,score,confidence,not_interested") \
-        .eq("user_id", user_id).order("score", desc=True, nullsfirst=False).limit(1000) \
-        .execute().data or []
+    rows = fetch_all(lambda start, end:
+        client.table("job_matches").select("job_id,score,confidence,not_interested")
+        .eq("user_id", user_id).order("score", desc=True, nullsfirst=False).range(start, end))
     return {r["job_id"]: r for r in rows}
 
 
@@ -77,25 +79,16 @@ def list_jobs(
     # Sorting or filtering by match needs this user's own scores, so they are
     # read first and the job list is narrowed to the jobs they cover.
     matches: dict[str, dict] = {}
-    if sort == "match" or min_match_score > 0 or hide_not_interested:
+    needs_matches = sort == "match" or min_match_score > 0 or hide_not_interested
+    if needs_matches:
         matches = _my_matches(client, user_id)
     query = _visible(client.table("jobs").select(_COLUMNS), user_id)
-    if sort == "match" or min_match_score > 0:
-        wanted = [job_id for job_id, m in matches.items()
-                  if (m["score"] or 0) >= min_match_score
-                  and not (hide_not_interested and m["not_interested"])]
-        if not wanted:
-            return []
-        query = query.in_("id", wanted[:1000])
-    elif hide_not_interested:
-        hidden = [job_id for job_id, m in matches.items() if m["not_interested"]]
-        for job_id in hidden[:200]:
-            query = query.neq("id", job_id)
     if status_filter != "all":
         query = query.eq("status", status_filter)
     if q:
-        cleaned = re.sub(r"[^\w\s#+-]", " ", q).strip()
-        for term in [t for t in cleaned.split() if t][:5]:
+        cleaned = re.sub(r"[^\w\s#+/-]", " ", q).strip()
+        terms = [t for t in cleaned.split() if t][:5] + synonyms.expand(cleaned)
+        for term in terms[:10]:
             query = query.or_(f"title.ilike.*{term}*,company_name.ilike.*{term}*,department.ilike.*{term}*")
     if city:
         # Jobs whose posting named no location stay in their company's city
@@ -109,20 +102,30 @@ def list_jobs(
         query = query.eq("source", source)
     if company_id:
         query = query.eq("company_id", str(company_id))
-    if saved:
-        if not saved_ids:
-            return []
-        query = query.in_("id", sorted(saved_ids)[:500])
-    if sort == "match":
-        # The order comes from the scores, so the page is taken after sorting.
-        rows = query.limit(1000).execute().data or []
-        rows.sort(key=lambda r: -((matches.get(r["id"]) or {}).get("score") or 0))
+    # `saved`, `min_match_score`, `hide_not_interested` and `sort=="match"` all
+    # depend on id sets that can hold more ids than fit in one request's URL
+    # (PostgREST answers a long `.in_()` with "414 Request-URI Too Large"), so
+    # none of them is applied as an `.in_()`/`.neq()` filter: every row this
+    # user can see is paged in first, then filtered and sorted in Python.
+    if saved and not saved_ids:
+        return []
+    if needs_matches or saved:
+        rows = fetch_all(lambda start, end: query.range(start, end))
+        if saved:
+            rows = [r for r in rows if r["id"] in saved_ids]
+        if min_match_score > 0 or sort == "match":
+            rows = [r for r in rows if (matches.get(r["id"]) or {}).get("score", 0) >= min_match_score]
+        if hide_not_interested:
+            rows = [r for r in rows if not (matches.get(r["id"]) or {}).get("not_interested")]
+        if sort == "match":
+            rows.sort(key=lambda r: -((matches.get(r["id"]) or {}).get("score") or 0))
+        else:
+            rows.sort(key=lambda r: (r.get("posted_at") or "", r.get("first_seen_at") or ""), reverse=True)
         rows = rows[offset:offset + limit]
     else:
         rows = query.order("posted_at", desc=True, nullsfirst=False).order("first_seen_at", desc=True) \
             .range(offset, offset + limit - 1).execute().data or []
-        if not matches:
-            matches = _my_matches(client, user_id)
+        matches = _my_matches(client, user_id)
     return _decorate(rows, user_id, saved_ids, matches)
 
 

@@ -14,6 +14,7 @@ import sys
 from collections import Counter
 
 from app.core.config import get_settings
+from app.core.db import fetch_all
 from app.core.supabase_client import get_service_client
 from app.jobs.collector import CollectStats, refresh_board, search_for_boards
 from app.search.provider import get_search_provider
@@ -56,8 +57,9 @@ def main() -> int:
     print(f"Boards refreshed: {stats.boards_refreshed}, failed: {stats.boards_failed} {dict(failures)}")
     print(f"Jobs new: {stats.jobs_new}, closed: {stats.jobs_closed}")
 
-    jobs = client.table("jobs").select("title,company_name,source,cities,experience_level,job_url,apply_url") \
-        .is_("owner_user_id", "null").eq("status", "open").limit(5000).execute().data or []
+    jobs = fetch_all(lambda start, end:
+        client.table("jobs").select("title,company_name,source,cities,experience_level,job_url,apply_url")
+        .is_("owner_user_id", "null").eq("status", "open").range(start, end))
     by_city = Counter(c for j in jobs for c in j["cities"])
     print(f"\nOpen jobs: {len(jobs)}")
     print(f"By source: {dict(Counter(j['source'] for j in jobs))}")

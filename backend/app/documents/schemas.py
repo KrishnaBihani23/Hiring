@@ -69,6 +69,7 @@ class GeneratedDocument(BaseModel):
     missing_skills: list[MissingSkill] = []
     rejected_lines: list[RejectedLine] = []
     needs_user_input: list[UserInput] = []
+    advice: list[str] = []
     hr_email: str | None = None
     email_draft: EmailDraft | None = None
     source_resume_id: str | None = None

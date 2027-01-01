@@ -19,6 +19,7 @@ from postgrest.exceptions import APIError
 
 from app.core.config import Settings
 from app.core.budget import JOBS, claim_llm_budget
+from app.core.db import fetch_all
 from app.discovery.service import consume, query_key
 from app.discovery.site_reader import SiteReport, find_ats_boards
 from app.jobs import careers_text
@@ -257,8 +258,9 @@ def refresh_board(client, settings: Settings, fetcher: Fetcher, board: dict) -> 
         board["slug"].replace("-", " ").replace("_", " ").title()
     out = RefreshResult(ok=True, fetched=len(result.jobs))
 
-    existing_rows = client.table("jobs").select("id,external_id,status").eq("board_id", board["id"]) \
-        .is_("owner_user_id", "null").execute().data or []
+    existing_rows = fetch_all(lambda start, end:
+        client.table("jobs").select("id,external_id,status").eq("board_id", board["id"])
+        .is_("owner_user_id", "null").range(start, end))
     existing = {row["external_id"]: row for row in existing_rows}
     kept_ids: set[str] = set()
     seen_keys: set[str] = set()

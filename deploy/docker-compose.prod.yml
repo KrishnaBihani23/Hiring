@@ -1,0 +1,166 @@
+## Production stack for one Ubuntu server: Caddy (public HTTPS + the built
+## frontend), the FastAPI backend, one background worker, and a self-hosted
+## Supabase trimmed to the four services this app actually uses.
+##
+## Public network: only Caddy is on it, and only ports 80/443 are published.
+## Every other container - backend, worker, db, auth, rest, storage, kong -
+## talks over the internal network only, reachable from the host at all.
+## See deploy/README.md for setup, secrets and the exact start command.
+
+networks:
+  public:
+  internal:
+    internal: true
+
+volumes:
+  db-data:
+  storage-data:
+  caddy-data:
+  caddy-config:
+
+services:
+  # ------------------------------------------------------- reverse proxy
+  caddy:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.caddy
+      args:
+        VITE_SUPABASE_URL: https://${DOMAIN}
+        VITE_SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY}
+        VITE_API_BASE_URL: https://${DOMAIN}/api
+    networks: [public, internal]
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - DOMAIN=${DOMAIN}
+    volumes:
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - backend
+      - kong
+    restart: unless-stopped
+
+  # ------------------------------------------------------------- backend
+  backend:
+    build:
+      context: ../backend
+    networks: [internal]
+    env_file: .env
+    environment:
+      - RESUME_WORKER_ENABLED=false
+      - DISCOVERY_WORKER_ENABLED=false
+    depends_on:
+      db: {condition: service_healthy}
+      rest: {condition: service_started}
+    restart: unless-stopped
+
+  # ---------------------------------------------- one background worker
+  worker:
+    build:
+      context: ../backend
+    networks: [internal]
+    env_file: .env
+    environment:
+      - RESUME_WORKER_ENABLED=true
+      - DISCOVERY_WORKER_ENABLED=true
+      # The worker does nothing on its own HTTP port - nothing points at it,
+      # and it is not on the public network - but uvicorn still needs one to
+      # run the same app and so start its background threads.
+    depends_on:
+      db: {condition: service_healthy}
+      rest: {condition: service_started}
+    restart: unless-stopped
+
+  # ------------------------------------------------------- self-hosted Supabase
+  db:
+    image: supabase/postgres:15.8.1.060
+    networks: [internal]
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    env_file: .env
+    environment:
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  auth:
+    image: supabase/gotrue:v2.158.1
+    networks: [internal]
+    env_file: .env
+    environment:
+      - GOTRUE_API_HOST=0.0.0.0
+      - GOTRUE_API_PORT=9999
+      - GOTRUE_DB_DRIVER=postgres
+      - GOTRUE_DB_DATABASE_URL=postgres://supabase_auth_admin:${POSTGRES_PASSWORD}@db:5432/postgres
+      - GOTRUE_SITE_URL=https://${DOMAIN}
+      - API_EXTERNAL_URL=https://${DOMAIN}/auth/v1
+      - GOTRUE_JWT_KEYS=${JWT_KEYS}
+      - GOTRUE_JWT_AUD=authenticated
+      - GOTRUE_DISABLE_SIGNUP=true
+      # Invite-only: see deploy/README.md "Invites" - no public sign-up route
+      # is ever exposed, and the admin invite/reset commands below bypass
+      # GOTRUE_DISABLE_SIGNUP by calling the admin API directly.
+    depends_on:
+      db: {condition: service_healthy}
+    restart: unless-stopped
+
+  rest:
+    image: postgrest/postgrest:v12.2.3
+    networks: [internal]
+    environment:
+      - PGRST_DB_URI=postgres://authenticator:${POSTGRES_PASSWORD}@db:5432/postgres
+      - PGRST_DB_SCHEMAS=public,storage
+      - PGRST_DB_ANON_ROLE=anon
+      - PGRST_JWT_SECRET=${JWT_JWKS}
+      - PGRST_JWT_AUD=authenticated
+    depends_on:
+      db: {condition: service_healthy}
+    restart: unless-stopped
+
+  storage:
+    image: supabase/storage-api:v1.11.13
+    networks: [internal]
+    volumes:
+      - storage-data:/var/lib/storage
+    environment:
+      - ANON_KEY=${SUPABASE_ANON_KEY}
+      - SERVICE_KEY=${SUPABASE_SERVICE_ROLE_KEY}
+      - POSTGREST_URL=http://rest:3000
+      - DATABASE_URL=postgres://supabase_storage_admin:${POSTGRES_PASSWORD}@db:5432/postgres
+      - JWT_SECRET=${JWT_JWKS}
+      - JWT_JWKS=${JWT_JWKS}
+      - FILE_SIZE_LIMIT=10485760
+      - STORAGE_BACKEND=file
+      - FILE_STORAGE_BACKEND_PATH=/var/lib/storage
+      - TENANT_ID=stub
+      - REGION=stub
+    depends_on:
+      db: {condition: service_healthy}
+      rest: {condition: service_started}
+    restart: unless-stopped
+
+  kong:
+    image: kong:2.8.1
+    networks: [internal]
+    volumes:
+      - ./supabase/kong.yml:/home/kong/kong.yml:ro
+    environment:
+      - KONG_DATABASE=off
+      - KONG_DECLARATIVE_CONFIG=/home/kong/kong.yml
+      - KONG_DNS_ORDER=LAST,A,CNAME
+      - KONG_PLUGINS=request-transformer,cors,key-auth,acl
+      - SUPABASE_ANON_KEY=${SUPABASE_ANON_KEY}
+      - SUPABASE_SERVICE_ROLE_KEY=${SUPABASE_SERVICE_ROLE_KEY}
+      # No port is published: Caddy is the only thing that reaches Kong, and
+      # only over the internal network.
+    depends_on:
+      - auth
+      - rest
+      - storage
+    restart: unless-stopped

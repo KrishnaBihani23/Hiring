@@ -8,6 +8,9 @@ item's own words:
 * No number, percentage, amount or date that is not in the source item.
 * No company, organisation or certification name that is not in it.
 * No claim about years of experience beyond what the item says.
+* No unproved level word ("proficient", "expert", "strong", "experienced",
+  "advanced"...) unless the source item itself uses that word. A skill being
+  listed does not by itself prove any level of ability at it.
 
 A line that fails is not repaired or softened - it is rejected, and the
 original wording is used instead. Rejections are kept and shown.
@@ -31,6 +34,20 @@ _WORD_NUMBERS = {
 }
 _WORD_YEARS_RE = re.compile(
     r"\b(" + "|".join(_WORD_NUMBERS) + r")\s+(?:\+\s*)?(?:years?|yrs?)\b", re.I)
+
+# A skill named on the profile is not, by itself, a claim about how well it is
+# known. Any of these words may only be used if the source item itself says so.
+_LEVEL_WORDS = ("proficient", "proficiency", "expert", "expertise", "strong",
+                "experienced", "advanced", "skilled", "seasoned", "extensive",
+                "mastery", "in-depth", "in depth", "highly skilled")
+
+# Could describe anyone; says nothing a line tied to a real item could not say
+# better. Allowed only if the source item uses the same phrase itself.
+_FILLER_PHRASES = ("hardworking", "team player", "passionate", "fast learner",
+                   "quick learner", "detail-oriented", "detail oriented",
+                   "self-motivated", "self motivated", "go-getter", "go getter",
+                   "excellent communication skills", "good communication skills",
+                   "strong work ethic", "results-oriented", "results oriented")
 # Words that look like a name of something: capitalised, or all caps.
 _PROPER_RE = re.compile(r"\b(?:[A-Z][A-Za-z0-9&.\-]{1,}(?:\s+[A-Z][A-Za-z0-9&.\-]+)*)\b")
 
@@ -109,6 +126,11 @@ def _years_claims(text: str) -> set[float]:
     return out
 
 
+def _level_claims(text: str) -> set[str]:
+    folded = _fold(text)
+    return {word for word in _LEVEL_WORDS if re.search(rf"\b{re.escape(word)}\b", folded)}
+
+
 def _strip_common(name: str) -> str:
     """The part of a capitalised run that is not an ordinary English word."""
     parts = [p for p in re.split(r"\s+", name) if p]
@@ -169,19 +191,31 @@ def check_line(line: str, sources: list[dict], profile_skills: set[str]) -> list
         if name not in allowed_skills:
             problems.append(f'claims the skill "{name}", which is not on the profile')
 
-    # 2. numbers, percentages, amounts, marks
+    # 2. level words ("proficient", "expert", "strong"...). A skill being
+    # listed does not by itself prove any level of ability at it - the source
+    # item itself must use the same word.
+    for word in _level_claims(text) - _level_claims(haystack):
+        problems.append(f'uses the level word "{word}", which the source item does not say')
+
+    # 2b. filler that could describe anyone, unless the item itself says it.
+    folded_text = _fold(text)
+    for phrase in _FILLER_PHRASES:
+        if phrase in folded_text and phrase not in haystack:
+            problems.append(f'uses the filler phrase "{phrase}", which says nothing specific to this profile')
+
+    # 3. numbers, percentages, amounts, marks
     allowed_numbers = _numbers(haystack)
     for number in _numbers(_fold(text)):
         if number not in allowed_numbers:
             problems.append(f'uses the number "{number}", which is not in the source item')
 
-    # 3. years of experience
+    # 4. years of experience
     allowed_years = _years_claims(haystack)
     for years in _years_claims(_fold(text)):
         if years not in allowed_years:
             problems.append(f"claims {years:g} years, which the source item does not say")
 
-    # 4. names of companies, products and certifications
+    # 5. names of companies, products and certifications
     source_names = {_fold(n) for n in _proper_names(" ; ".join(item_text(i) for i in sources))}
     for name in _proper_names(text):
         folded = _fold(name)

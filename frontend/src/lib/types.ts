@@ -249,6 +249,7 @@ export interface GeneratedDocument {
   missing_skills: DocumentMissingSkill[];
   rejected_lines: RejectedLine[];
   needs_user_input: UserInput[];
+  advice: string[];
   hr_email: string | null;
   email_draft: EmailDraft | null;
   source_resume_id: string | null;

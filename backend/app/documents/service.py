@@ -47,6 +47,7 @@ class BuildResult:
     missing_skills: list[dict] = field(default_factory=list)
     rejected: list[dict] = field(default_factory=list)
     needs_user_input: list[dict] = field(default_factory=list)
+    advice: list[str] = field(default_factory=list)
     attempts: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
@@ -100,6 +101,19 @@ def build(client, settings: Settings, user_id: str, job: dict, *, kind: str,
     result.missing_skills = builder.missing_skills_for(
         requirements, builder.profile_skill_names(items))
     result.needs_user_input = [dict(q, answer="") for q in builder.USER_INPUT_QUESTIONS]
+    categories = {item.get("category") for item in items}
+    if not (categories & {"experience", "internship", "project"}):
+        # Nothing here is reworded into a generic "experienced professional"
+        # line to fill the gap - the resume stays honest and short, and the
+        # person is told directly what would make it stronger.
+        result.advice.append(
+            "Your profile has no work experience, internship or project yet. Add at least one - "
+            "even a college project or a short internship - so this resume has something concrete "
+            "to show beyond skills and education.")
+    if not categories & {"achievement", "certification"}:
+        result.advice.append(
+            "No achievements or certifications are on your profile. Adding one, if you have any, "
+            "can help this resume stand out.")
 
     content: dict = {}
     if provider is not None:
@@ -168,8 +182,8 @@ def save(client, user_id: str, job: dict, kind: str, result: BuildResult, *,
         "title": f"{kind.replace('_', ' ').title()} - {job.get('title') or 'job'}",
         "status": "draft", "blocks": result.blocks, "questions": result.questions,
         "missing_skills": result.missing_skills, "rejected_lines": result.rejected,
-        "needs_user_input": result.needs_user_input, "hr_email": hr_email,
-        "email_draft": email_draft, "source_resume_id": source_resume_id,
+        "needs_user_input": result.needs_user_input, "advice": result.advice,
+        "hr_email": hr_email, "email_draft": email_draft, "source_resume_id": source_resume_id,
         "llm_model": result.model, "input_tokens": result.input_tokens,
         "output_tokens": result.output_tokens, "cost_usd": round(result.cost_usd, 6),
     }

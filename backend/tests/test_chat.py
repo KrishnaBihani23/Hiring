@@ -349,14 +349,23 @@ def test_a_job_search_narrows_before_it_widens():
         def table(self, _):
             return Query(self.rows)
 
-    # Nothing matches the words together, nor singly: it falls back to the family.
+    # Nothing matches the words together, nor singly: it widens to synonyms
+    # ("ml", "ai/ml") before ever guessing a role family.
     client = Client([[], [], [{"id": "j1", "title": "AI/ML Engineer", "company_name": "X"}]])
     from app.core.config import Settings
     out = search_jobs(client, Settings(_env_file=None), "u1", {"query": "machine learning jobs",
                                                                "city": "pune"})
-    assert len(calls) == 3, "narrow, then wide, then by kind of work"
+    assert len(calls) == 3, "narrow, then wide, then by synonym"
     assert out.cards and out.cards[0]["title"] == "AI/ML Engineer"
-    assert f"eq:role_family={roles.from_title('machine learning')}" in calls[-1]["filters"]
+    assert any("*ml*" in f or "*ai/ml*" in f for f in calls[-1]["filters"])
     # "jobs" says nothing about which job, so it is not searched for.
     assert "job" in _STOP_WORDS and "jobs" in _STOP_WORDS
     assert not any("*jobs*" in f for f in calls[0]["filters"])
+
+    # If even the synonyms find nothing, it falls back to the kind of work.
+    calls.clear()
+    client = Client([[], [], [], [{"id": "j1", "title": "AI/ML Engineer", "company_name": "X"}]])
+    out = search_jobs(client, Settings(_env_file=None), "u1", {"query": "machine learning jobs",
+                                                               "city": "pune"})
+    assert len(calls) == 4
+    assert f"eq:role_family={roles.from_title('machine learning')}" in calls[-1]["filters"]

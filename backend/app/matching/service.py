@@ -27,6 +27,7 @@ from datetime import datetime, timezone
 
 from app.core.budget import JOBS, claim_llm_budget, consume
 from app.core.config import Settings
+from app.core.db import fetch_all
 from app.matching import embeddings, requirements as requirement_reader, roles
 from app.matching.engine import Profile, build_profile, score_job
 
@@ -351,9 +352,14 @@ def claim_run(client, settings: Settings, user_id: str) -> None:
 
 
 def _open_jobs(client, user_id: str, limit: int) -> list[dict]:
-    return client.table("jobs").select(JOB_COLUMNS).eq("status", "open") \
-        .or_(f"owner_user_id.is.null,owner_user_id.eq.{user_id}") \
-        .order("first_seen_at", desc=True).limit(limit).execute().data or []
+    def page(start: int, end: int) -> list[dict]:
+        return client.table("jobs").select(JOB_COLUMNS).eq("status", "open") \
+            .or_(f"owner_user_id.is.null,owner_user_id.eq.{user_id}") \
+            .order("first_seen_at", desc=True).range(start, end)
+
+    if limit <= 1000:
+        return page(0, limit - 1).execute().data or []
+    return fetch_all(page, max_rows=limit)
 
 
 def run_for_user(client, settings: Settings, user_id: str, *, provider=None) -> RunStats:

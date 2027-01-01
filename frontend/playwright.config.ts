@@ -53,6 +53,9 @@ export default defineConfig({
         DISCOVERY_WORKER_ENABLED: "false",
         RESUME_WORKER_POLL_SECONDS: "0.5",
         LOG_LEVEL: "WARNING",
+        // All tests share one worker and one IP (127.0.0.1); a production-
+        // sized per-IP limit would throttle the suite itself, not a real user.
+        RATE_LIMIT_PER_MINUTE: "100000",
       },
     },
     {

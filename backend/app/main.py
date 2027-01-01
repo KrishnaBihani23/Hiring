@@ -11,7 +11,7 @@ from app.companies.router import router as companies_router
 from app.core.config import get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
-from app.core.middleware import RequestContextMiddleware
+from app.core.middleware import RateLimitMiddleware, RequestContextMiddleware
 from app.discovery.router import router as discovery_router
 from app.discovery.worker import DiscoveryWorker
 from app.documents.router import router as documents_router
@@ -61,6 +61,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title="Hiring API", version="0.3.0", lifespan=lifespan)
 
 app.add_middleware(RequestContextMiddleware)
+app.add_middleware(RateLimitMiddleware, limit=settings.rate_limit_per_minute, window_seconds=60.0)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins_list,

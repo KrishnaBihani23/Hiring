@@ -54,10 +54,13 @@ def db(ns):
     client = get_service_client()
     made: dict[str, list[str]] = {"jobs": []}
     yield client, made
-    if made["jobs"]:
-        client.table("job_matches").delete().in_("job_id", made["jobs"]).execute()
-        client.table("job_embeddings").delete().in_("job_id", made["jobs"]).execute()
-        client.table("jobs").delete().in_("id", made["jobs"]).execute()
+    # Chunked: a single request with hundreds of ids in one `.in_()` filter
+    # can build a URL past what the server accepts.
+    for start in range(0, len(made["jobs"]), 200):
+        batch = made["jobs"][start:start + 200]
+        client.table("job_matches").delete().in_("job_id", batch).execute()
+        client.table("job_embeddings").delete().in_("job_id", batch).execute()
+        client.table("jobs").delete().in_("id", batch).execute()
     client.table("service_usage").delete().like("kind", f"{ns}%").execute()
 
 
@@ -280,6 +283,63 @@ def test_fresher_jobs_are_read_in_full_and_others_only_if_shortlisted(db, settin
         assert any(job["title"] in u for u in read), f"{job['title']} should be read in full"
     for job in senior:
         assert not any(job["title"] in u for u in read), f"{job['title']} is not shortlisted"
+
+
+def test_the_best_match_is_not_lost_past_row_1000(db, settings, users, model_ready):
+    """PostgREST silently caps a single request at 1,000 rows no matter what
+    `.limit()` asks for. `_open_jobs` must page past that, or a real match
+    sorted after the 1,000th newest posting is never even fetched, let alone
+    scored."""
+    client, made = db
+    (user_id, _), _ = users
+    _profile(client, user_id)
+
+    from datetime import timedelta
+
+    now = datetime.now(timezone.utc)
+    # Filler jobs are in a city the profile did not ask for, so they are
+    # dropped by passes_filters() before any embedding is computed - cheap to
+    # insert in bulk, and they still count towards _open_jobs' own row cap,
+    # which is exactly what is under test. Newer than the real match, so the
+    # match sorts after row 1,000 under "newest first".
+    filler_rows = [{
+        "source": "schema_org", "external_id": f"filler-{uuid.uuid4().hex[:10]}",
+        "company_name": "Fillerco", "status": "open",
+        "title": "Store Associate", "description": "Retail store associate role.",
+        "cities": ["bengaluru"], "location": "Bengaluru", "location_confirmed": True,
+        "experience_level": None, "employment_type": "full_time", "is_remote": False,
+        "first_seen_at": (now - timedelta(seconds=1)).isoformat(),
+    } for _ in range(1050)]
+    for start in range(0, len(filler_rows), 500):
+        batch = filler_rows[start:start + 500]
+        created = client.table("jobs").insert(batch).execute().data
+        made["jobs"].extend(row["id"] for row in created)
+
+    stamp = uuid.uuid4().hex[:8]
+    match_job = _job(client, made, "ai_intern",
+                      title=f"{JOBS['ai_intern']['title']} {stamp}",
+                      first_seen_at=(now - timedelta(hours=1)).isoformat())
+
+    big = settings.model_copy(update={"matching_max_jobs_per_run": 2000, "matching_shortlist_size": 0})
+
+    class Fake:
+        model = "fake-model"
+
+        def complete_json(self, *, system, user, **kwargs):
+            from app.llm.provider import LLMResult
+            if "<<<TITLES_START>>>" in user:
+                return LLMResult(content={"roles": []}, model="fake-model")
+            return LLMResult(content={"required_skills": ["Python"], "preferred_skills": [],
+                                      "min_years": "", "max_years": "", "experience_source_text": "",
+                                      "education": []}, model="fake-model", input_tokens=10, output_tokens=5)
+
+    stats = matching.run_for_user(client, big, user_id, provider=Fake())
+    assert stats.jobs_considered >= 1051, "the filler rows past row 1,000 must still be fetched"
+
+    row = client.table("job_matches").select("score").eq("user_id", user_id) \
+        .eq("job_id", match_job["id"]).execute().data
+    assert row, "the real match, sorted after row 1,000, must still be scored"
+    assert row[0]["score"] > 0
 
 
 def test_a_profile_waiting_for_review_is_not_scored(db, settings, users, model_ready):

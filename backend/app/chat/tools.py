@@ -27,6 +27,7 @@ from typing import Any, Callable
 
 from app.applications import service as applications
 from app.core.config import Settings
+from app.jobs import synonyms
 from app.matching import recommend
 from app.matching import roles as role_families
 
@@ -83,13 +84,20 @@ def search_jobs(client, settings: Settings, user_id: str, args: dict) -> ToolRes
     columns = ("id,title,company_name,company_id,cities,location,location_confirmed,"
                "experience_level,experience_evidence,employment_type,role_family,apply_url,"
                "job_url,source,posted_at")
-    words = [w for w in (args.get("query") or "").replace(",", " ").split()
+    query_text = args.get("query") or ""
+    words = [w for w in query_text.replace(",", " ").split()
              if len(w) > 1 and w.casefold() not in _STOP_WORDS][:5]
+    # "ml", "ai/ml" and "machine learning" are the same search to a person
+    # even though they share no literal word - only used to widen the search
+    # once the exact words find nothing, never to narrow the first attempt.
+    # Kept as whole phrases, never split into words: a lone "back" or "end"
+    # would match far too much by substring (e.g. "back" inside "Backend").
+    extra_words = synonyms.expand(query_text)[:5]
     city = (args.get("city") or "").strip().lower().replace(" ", "_")
     level = (args.get("experience") or "").strip().lower()
     family = (args.get("role_family") or "").strip().lower()
 
-    def build(mode: str):
+    def build(mode: str, terms: list[str] = words):
         query = client.table("jobs").select(columns).eq("status", "open") \
             .or_(f"owner_user_id.is.null,owner_user_id.eq.{user_id}")
         if city in ("pune", "bengaluru", "remote_india"):
@@ -98,16 +106,16 @@ def search_jobs(client, settings: Settings, user_id: str, args: dict) -> ToolRes
             query = query.eq("experience_level", level)
         if family in role_families.FAMILIES:
             query = query.eq("role_family", family)
-        if words and mode == "all":
+        if terms and mode == "all":
             # One or_ per word: PostgREST ANDs across calls, so every word must
             # appear somewhere on the job.
-            for word in words:
+            for word in terms:
                 safe = word.replace("*", "")
                 query = query.or_(f"title.ilike.*{safe}*,company_name.ilike.*{safe}*,"
                                   f"department.ilike.*{safe}*")
-        elif words:
+        elif terms:
             conditions = []
-            for word in words:
+            for word in terms:
                 safe = word.replace("*", "")
                 conditions += [f"title.ilike.*{safe}*", f"company_name.ilike.*{safe}*",
                                f"department.ilike.*{safe}*"]
@@ -117,6 +125,8 @@ def search_jobs(client, settings: Settings, user_id: str, args: dict) -> ToolRes
     rows = build("all").execute().data or []
     if not rows and len(words) > 1:
         rows = build("any").execute().data or []
+    if not rows and extra_words:
+        rows = build("any", words + extra_words).execute().data or []
     if not rows and words and not family:
         # The words may name a kind of work rather than appear in any title:
         # "machine learning" finds nothing by text, but those jobs are in the

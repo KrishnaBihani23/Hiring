@@ -1,0 +1,31 @@
+{$DOMAIN} {
+	encode gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "geolocation=(), microphone=(), camera=()"
+		-Server
+	}
+
+	# Only our own domain is ever in the browser's address bar: Supabase Auth
+	# is reached at /auth/v1 on this same domain, proxied to Kong (which does
+	# its own path stripping before forwarding to gotrue), which this
+	# container is the only thing allowed to reach (internal network).
+	handle /auth/v1/* {
+		reverse_proxy kong:8000
+	}
+
+	handle /api/* {
+		uri strip_prefix /api
+		reverse_proxy backend:8010
+	}
+
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}

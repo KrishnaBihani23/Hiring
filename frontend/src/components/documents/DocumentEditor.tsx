@@ -80,6 +80,17 @@ export function DocumentEditor({ document, onSave, onApprove, onDownload, onClos
 
       {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
 
+      {document.advice.length > 0 && (
+        <div className="rounded border border-blue-200 bg-blue-50 p-3 text-sm" data-testid="document-advice">
+          <p className="font-medium text-blue-900">To make this stronger</p>
+          <ul className="mt-1 list-inside list-disc text-blue-800">
+            {document.advice.map((note, index) => (
+              <li key={index}>{note}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       {document.missing_skills.length > 0 && (
         <div className="rounded border border-amber-200 bg-amber-50 p-3 text-sm" data-testid="missing-skills">
           <p className="font-medium text-amber-900">This job also asks for skills you have not listed</p>
